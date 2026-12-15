@@ -1,0 +1,34 @@
+# Nema Panel — ~/.config/nema/panel.conf
+# يتم تحميل التغييرات تلقائياً بمجرد حفظ الملف (بدون إعادة تشغيل الجلسة)
+
+position        = bottom        # top | bottom
+height          = 40            # بالبكسل المنطقي (يتضاعف حسب DPI)
+autohide        = false
+opacity         = 1.0           # 0.2 .. 1.0 (يلزم Compositor)
+scale           = 0             # 0 = تلقائي من DPI، أو 1.5 / 2 ...
+theme           = nema          # nema | dark | light | nord
+# bg_color      = #1b2430
+# fg_color      = #e8eef5
+# accent_color  = #2fb7a4
+
+start_command   = nema-start
+start_label     = Nema
+session_command = nema-session --logout
+
+all_workspaces  = false         # عرض نوافذ كل المساحات في الشريط
+max_button_width = 200
+clock_format    = %H:%M
+date_format     = %d/%m/%Y
+week_start      = 6             # 0=الأحد ... 6=السبت
+shortcuts       = true          # Super+1..9 ، Super+Shift+1..9 ، Ctrl+Alt+Left/Right
+volume_step     = 5
+toast_timeout_ms = 5000
+
+notifications   = true          # خادم org.freedesktop.Notifications
+sni             = true          # StatusNotifierWatcher/Host
+xembed          = true          # الـ tray القديم
+
+tray_hide       =               # أسماء/Classes مفصولة بفاصلة
+
+# التطبيقات المثبتة:  pin = الاسم | الأمر | الأيقونة | WM_CLASS
+# pin = Files | thunar | system-file-manager | Thunar
