@@ -1,5 +1,11 @@
 
-# Maintainer: Nema Desktop <https://github.com/nema-desktop>
+# Helwan Linux Distro Product
+# Maintainer        : Saeed Badreldin (sma Coding Channel)
+# Project Name      : Nema Desktop
+# Project Repsitory : https://github.com/nema-desktop
+# Distro Repsitory  : https://github.com/helwan-linux
+# Website           : https://helwan-linux.github.io/helwanlinux/
+# E-mail            : helwanlinux@gmail.com
 
 pkgname=nema-panel-git
 _pkgname=nema-panel
