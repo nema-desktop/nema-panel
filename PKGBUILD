@@ -37,6 +37,9 @@ optdepends=(
   'wireplumber: volume indicator (wpctl)'
   'libpulse: volume indicator (pactl)'
   'alsa-utils: volume indicator (amixer)'
+  'i3lock: screen locking (or xsecurelock / slock)'
+  'xorg-setxkbmap: keyboard layouts from panel.conf (kbd_layouts)'
+  'systemd: suspend / restart / shutdown via logind'
   'icewm: recommended window manager'
 )
 

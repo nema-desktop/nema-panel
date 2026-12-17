@@ -13,7 +13,7 @@ theme           = nema          # nema | dark | light | nord
 
 start_command   = nema-start
 start_label     = Nema
-session_command = nema-session --logout
+session_command = nema-session --logout   # يُستخدم لتسجيل الخروج إن وُجد، وإلا loginctl
 
 all_workspaces  = false         # عرض نوافذ كل المساحات في الشريط
 max_button_width = 200
@@ -32,3 +32,20 @@ tray_hide       =               # أسماء/Classes مفصولة بفاصلة
 
 # التطبيقات المثبتة:  pin = الاسم | الأمر | الأيقونة | WM_CLASS
 # pin = Files | thunar | system-file-manager | Thunar
+
+# ---- الباور (قائمة زر ⏻): lock / suspend / logout / restart / shutdown ----
+# الافتراضي يُكتشف تلقائياً: lock = أول locker مثبّت (nema-lock, xsecurelock, i3lock, slock, xscreensaver, light-locker...)
+# suspend/restart/shutdown = systemctl ثم loginctl ثم الأمر المباشر. أي سطر هنا يلغي الافتراضي.
+power_button    = true
+confirm_power   = true          # سؤال تأكيد قبل logout / restart / shutdown
+lock_on_suspend = true          # قفل الشاشة قبل التعليق
+# lock_command     = i3lock -c 1b2430
+# suspend_command  = systemctl suspend
+# logout_command   = nema-session --logout
+# restart_command  = systemctl reboot
+# shutdown_command = systemctl poweroff
+
+# ---- لغة لوحة المفاتيح ----
+# kbd_layouts   = us,ara         # اتركه فارغاً لاستخدام إعداد النظام كما هو
+# kbd_options   = grp:alt_shift_toggle
+kbd_shortcut    = super+space   # اختصار تبديل اللغة تحت إدارة اللوحة (none لتعطيله) ؛ Alt+Shift يتولاه XKB عبر kbd_options

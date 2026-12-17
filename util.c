@@ -351,7 +351,7 @@ typedef struct {
     bool   used;
     pid_t  pid;
     int    fd, tid;
-    char   buf[2048];
+    char   buf[8192];
     size_t len;
     RunCb  cb;
     void  *ud;

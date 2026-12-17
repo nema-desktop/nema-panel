@@ -16,7 +16,7 @@ LIBS    += $(shell pkg-config --libs pangocairo)
 endif
 
 PREFIX  ?= /usr/local
-OBJS    := main.o util.o config.o icons.o sysinfo.o dbus.o
+OBJS    := main.o util.o config.o icons.o sysinfo.o dbus.o audio.o power.o
 
 nema-panel: $(OBJS)
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
