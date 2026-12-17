@@ -15,7 +15,6 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
-#include <X11/XF86keysym.h>
 #include <cairo/cairo-xlib.h>
 
 #include <ctype.h>
@@ -368,48 +367,6 @@ static void glyph_speaker(cairo_t *cr, double x, double y, double s, uint32_t co
     cairo_restore(cr);
 }
 
-static void glyph_mic(cairo_t *cr, double x, double y, double s, uint32_t col, bool muted)
-{
-    cairo_save(cr);
-    cairo_translate(cr, x, y);
-    cairo_scale(cr, s, s);
-    set_rgb(cr, col, muted ? 0.6 : 1.0);
-    cairo_set_line_width(cr, 0.08);
-    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-    rounded_rect(cr, 0.38, 0.10, 0.24, 0.45, 0.12);
-    cairo_fill(cr);
-    cairo_new_path(cr);
-    cairo_arc(cr, 0.5, 0.45, 0.24, 0.0, M_PI);
-    cairo_stroke(cr);
-    cairo_move_to(cr, 0.5, 0.69); cairo_line_to(cr, 0.5, 0.86);
-    cairo_move_to(cr, 0.36, 0.88); cairo_line_to(cr, 0.64, 0.88);
-    cairo_stroke(cr);
-    if (muted) {
-        set_rgb(cr, 0xe5484d, 1.0);
-        cairo_set_line_width(cr, 0.09);
-        cairo_move_to(cr, 0.16, 0.16); cairo_line_to(cr, 0.84, 0.84);
-        cairo_stroke(cr);
-    }
-    cairo_restore(cr);
-}
-
-static void glyph_power(cairo_t *cr, double x, double y, double s, uint32_t col)
-{
-    cairo_save(cr);
-    cairo_translate(cr, x, y);
-    cairo_scale(cr, s, s);
-    set_rgb(cr, col, 1.0);
-    cairo_set_line_width(cr, 0.09);
-    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-    cairo_new_path(cr);
-    cairo_arc(cr, 0.5, 0.55, 0.30, -M_PI / 2 + 0.6, 3 * M_PI / 2 - 0.6);
-    cairo_stroke(cr);
-    cairo_move_to(cr, 0.5, 0.14);
-    cairo_line_to(cr, 0.5, 0.50);
-    cairo_stroke(cr);
-    cairo_restore(cr);
-}
-
 static void glyph_wifi(cairo_t *cr, double x, double y, double s, uint32_t col, int strength, bool slash)
 {
     cairo_save(cr);
@@ -759,7 +716,7 @@ static bool client_visible(const Client *c)
 
 static int  kbd_ngroups, kbd_group;
 static char kbd_code[4][8] = { "G1", "G2", "G3", "G4" };
-static char kbd_name[4][64];
+static char kbd_name[4][48];
 
 static void kbd_short(const char *name, char *out, size_t n)
 {
@@ -788,12 +745,7 @@ static void kbd_reload(void)
             Atom a = d->names->groups[i];
             if (!a) continue;
             char *nm = XGetAtomName(dpy, a);
-            if (nm) {
-                kbd_short(nm, kbd_code[i], sizeof kbd_code[i]);
-                str_copy(kbd_name[i], sizeof kbd_name[i], nm);
-                XFree(nm);
-                cnt = i + 1;
-            }
+            if (nm) { kbd_short(nm, kbd_code[i], sizeof kbd_code[i]); str_copy(kbd_name[i], sizeof kbd_name[i], nm); XFree(nm); cnt = i + 1; }
         }
         kbd_ngroups = cnt;
     }
@@ -814,41 +766,19 @@ static void kbd_init(void)
     kbd_reload();
 }
 
-static void kbd_set(int g)
-{
-    if (g < 0 || g >= kbd_ngroups) return;
-    XkbLockGroup(dpy, XkbUseCoreKbd, (unsigned)g);
-    XSync(dpy, False);
-    XkbStateRec s;
-    if (XkbGetState(dpy, XkbUseCoreKbd, &s) == Success) kbd_group = s.group;
-    mark_dirty();
-}
-
 static void kbd_next(void)
 {
-    if (kbd_ngroups > 1) kbd_set((kbd_group + 1) % kbd_ngroups);
+    if (kbd_ngroups > 1) XkbLockGroup(dpy, XkbUseCoreKbd, (unsigned)((kbd_group + 1) % kbd_ngroups));
 }
 
 static void kbd_prev(void)
 {
-    if (kbd_ngroups > 1) kbd_set((kbd_group + kbd_ngroups - 1) % kbd_ngroups);
+    if (kbd_ngroups > 1) XkbLockGroup(dpy, XkbUseCoreKbd, (unsigned)((kbd_group + kbd_ngroups - 1) % kbd_ngroups));
 }
 
-static void kbd_done(const char *out, void *ud) { (void)out; (void)ud; }
-
-/* kbd_layouts = us,ara in panel.conf makes the panel set up the layouts itself. */
-static void kbd_apply_config(void)
+static void kbd_set(int g)
 {
-    if (!cfg.kbd_layouts[0] || !cmd_exists("setxkbmap")) return;
-    char *a[8];
-    int n = 0;
-    a[n++] = "setxkbmap";
-    a[n++] = "-layout";
-    a[n++] = cfg.kbd_layouts;
-    if (cfg.kbd_options[0]) { a[n++] = "-option"; a[n++] = ""; a[n++] = "-option"; a[n++] = cfg.kbd_options; }
-    a[n] = NULL;
-    LOGI("keyboard: setxkbmap -layout %s -option %s", cfg.kbd_layouts, cfg.kbd_options);
-    run_async(a, kbd_done, NULL);
+    if (g >= 0 && g < kbd_ngroups) XkbLockGroup(dpy, XkbUseCoreKbd, (unsigned)g);
 }
 
 /* ----------------------------------------------- cached indicators */
@@ -856,25 +786,9 @@ static void kbd_apply_config(void)
 static BatteryInfo g_bat;
 static NetInfo     g_net;
 
-static void kbd_apply_config(void);
-static void apply_after_resume(void);
-
-/* Suspend freezes CLOCK_MONOTONIC but not CLOCK_BOOTTIME; a jump between them = we just woke up. */
-static void resume_check(void)
-{
-    static int64_t last_gap = -1;
-    struct timespec m, b;
-    clock_gettime(CLOCK_MONOTONIC, &m);
-    clock_gettime(CLOCK_BOOTTIME, &b);
-    int64_t gap = (int64_t)(b.tv_sec - m.tv_sec) * 1000 + (b.tv_nsec - m.tv_nsec) / 1000000;
-    if (last_gap >= 0 && gap - last_gap > 3000) { LOGI("resumed from suspend (%lld ms asleep)", (long long)(gap - last_gap)); apply_after_resume(); }
-    last_gap = gap;
-}
-
 static void sys_poll(void *ud)
 {
     (void)ud;
-    resume_check();
     BatteryInfo b;
     NetInfo n;
     sys_battery(&b);
@@ -958,7 +872,7 @@ static bool in_csv(const char *csv, const char *name)
  *  Panels: geometry, drawing
  * ====================================================================== */
 
-typedef enum { R_NONE, R_START, R_WS, R_TASK, R_LAUNCH, R_TRAYTOG, R_SNI, R_KBD, R_VOL, R_NET, R_BAT, R_NOTIF, R_CLOCK, R_POWER } RKind;
+typedef enum { R_NONE, R_START, R_WS, R_TASK, R_LAUNCH, R_TRAYTOG, R_SNI, R_KBD, R_VOL, R_NET, R_BAT, R_NOTIF, R_CLOCK } RKind;
 typedef struct { int x, y, w, h; RKind kind; int arg; Window win; } PRegion;
 
 #define MAX_REGIONS 160
@@ -1144,15 +1058,6 @@ static void panel_draw(Panel *p)
         }
 
         /* ---- right side, laid out from the edge inwards ---- */
-        if (cfg.power_button) {
-            int w = PX(30);
-            int cx = right - w;
-            bool hv = p->hover == p->nreg;
-            reg_add(p, cx, by, w, bh, R_POWER, 0, 0);
-            if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, cx, by, w, bh, PX(6)); cairo_fill(cr); }
-            glyph_power(cr, cx + PX(5), cy - PX(10), PX(20), hv ? th.danger : th.fg);
-            right = cx - gap;
-        }
         {
             char tm[48], dt[48];
             clock_strings(tm, sizeof tm, dt, sizeof dt);
@@ -1220,7 +1125,7 @@ static void panel_draw(Panel *p)
             glyph_speaker(cr, cx + PX(5), cy - PX(10), PX(20), th.fg, vol_get()->pct, vol_get()->muted);
             right = cx - gap;
         }
-        if (kbd_ngroups >= 1) {
+        if (kbd_ngroups > 1) {
             const char *code = kbd_code[kbd_group & 3];
             int w = (int)text_w(code, PX(11), true) + PX(14);
             int cx = right - w;
@@ -1641,8 +1546,7 @@ static void tray_init(void)
 typedef enum { PK_NONE, PK_MENU, PK_CALENDAR, PK_VOLUME, PK_NOTIFS } PopKind;
 typedef enum {
     M_NONE, M_ACTIVATE, M_MINIMIZE, M_MAXIMIZE, M_CLOSE, M_MOVE_WS, M_PIN, M_UNPIN, M_LAUNCH,
-    M_POS_TOP, M_POS_BOTTOM, M_AUTOHIDE, M_DND, M_RELOAD, M_TRAY_HIDE, M_TRAY_SNI_HIDE, M_TRAY_EXPAND, M_LOGOUT,
-    M_PWR_ASK, M_PWR_DO, M_KBD_SET
+    M_POS_TOP, M_POS_BOTTOM, M_AUTOHIDE, M_DND, M_RELOAD, M_TRAY_HIDE, M_TRAY_SNI_HIDE, M_TRAY_EXPAND, M_LOGOUT, M_KBD_SET
 } MenuId;
 typedef struct { char label[96]; int id, arg; bool sep, check, disabled; } MenuItem;
 
@@ -1658,7 +1562,7 @@ static struct {
     RKind owner;
     int cal_y, cal_m;
     int tid;
-    int  drag;              /* volume popup: 0 none, 1 output slider, 2 microphone slider */
+    bool dragging, drag_mic;
     char sni_id[64];
 } pop;
 
@@ -1695,7 +1599,7 @@ static void popup_close(void)
     pop.surf = NULL;
     pop.win = None;
     pop.kind = PK_NONE;
-    pop.drag = 0;
+    pop.dragging = false;
     autohide_arm_all();
     mark_dirty();
     XFlush(dpy);
@@ -1743,9 +1647,8 @@ static void popup_open(PopKind kind, RKind owner, int x, int y, int w, int h)
 static void popup_resize(int w, int h)
 {
     if (w == pop.w && h == pop.h) return;
-    if (cfg.position == 1) pop.y -= h - pop.h;     /* panel at the bottom: grow upwards */
     pop.w = w; pop.h = h;
-    XMoveResizeWindow(dpy, pop.win, pop.x, pop.y, (unsigned)w, (unsigned)h);
+    XResizeWindow(dpy, pop.win, (unsigned)w, (unsigned)h);
     cairo_xlib_surface_set_size(pop.surf, w, h);
 }
 
@@ -1778,11 +1681,8 @@ static void menu_sep(void)
 
 /* menu_reset() / menu_add() build into `pop` before it is opened, so save the
  * pieces popup_open() would clear. */
-static int last_menu_x, last_menu_y;
-
 static void menu_show(int px, int py)
 {
-    last_menu_x = px; last_menu_y = py;
     MenuItem items[32];
     int n = pop.nitems;
     Window tw = pop.target;
@@ -1890,53 +1790,70 @@ static void calendar_open(Panel *p, PRegion *r)
     cal_today();
 }
 
-/* ---- volume / audio devices / microphone ---- */
+/* ---- volume, output device, microphone ---- */
 
 static int vol_slider_x0(void) { return PX(18); }
 static int vol_slider_x1(void) { return pop.w - PX(18); }
 
-typedef struct { int sink_hdr, sink_y, mic_y, src_hdr, src_y, h; bool devs_out, devs_in; } VolLayout;
-enum { VH_NONE, VH_SPK, VH_OUT_SLIDER, VH_SINK, VH_MIC, VH_MIC_SLIDER, VH_SRC };
+typedef struct { int out_title, out_y0, mic_y, in_title, in_y0, height; } VolLayout;
 
-static int vol_row(void) { return PX(26); }
-
-static void vol_layout(VolLayout *l)
+static VolLayout vol_layout(void)
 {
-    const AudioState *a = audio_get();
-    memset(l, 0, sizeof *l);
-    int y = PX(76);                                  /* below the output slider */
-    l->devs_out = a->can_switch && a->nsink > 0;
-    if (l->devs_out) { l->sink_hdr = y; y += PX(22); l->sink_y = y; y += a->nsink * vol_row(); }
-    y += PX(6);
-    l->mic_y = y;                                    /* microphone header row (46 px) + slider (28 px) */
-    y += PX(74);
-    l->devs_in = a->can_switch && a->nsrc > 0;
-    if (l->devs_in) { l->src_hdr = y; y += PX(22); l->src_y = y; y += a->nsrc * vol_row(); }
-    l->h = y + PX(8);
+    VolLayout L;
+    memset(&L, 0, sizeof L);
+    const AudioList *o = audio_sinks(), *in = audio_sources();
+    int y = PX(84);
+    if (o->n > 0) { L.out_title = y; y += PX(24); L.out_y0 = y; y += o->n * PX(30); }
+    if (mic_get()->valid || in->n > 0) {
+        y += PX(8);
+        L.mic_y = y;
+        y += PX(84);
+        if (in->n > 0) { L.in_title = y; y += PX(24); L.in_y0 = y; y += in->n * PX(30); }
+    }
+    L.height = y + PX(8);
+    return L;
 }
 
-static int vol_hit(int x, int y, int *idx)
+/* Which device row is at y? */
+static bool vol_row_at(const VolLayout *L, int y, bool *source, int *idx)
 {
-    VolLayout l;
-    vol_layout(&l);
-    const AudioState *a = audio_get();
-    *idx = -1;
-    if (y < PX(46)) return x < PX(50) ? VH_SPK : VH_NONE;
-    if (y < PX(76)) return VH_OUT_SLIDER;
-    if (l.devs_out && y >= l.sink_y && y < l.sink_y + a->nsink * vol_row()) { *idx = (y - l.sink_y) / vol_row(); return VH_SINK; }
-    if (y >= l.mic_y && y < l.mic_y + PX(46)) return x < PX(50) ? VH_MIC : VH_NONE;
-    if (y >= l.mic_y + PX(46) && y < l.mic_y + PX(74)) return VH_MIC_SLIDER;
-    if (l.devs_in && y >= l.src_y && y < l.src_y + a->nsrc * vol_row()) { *idx = (y - l.src_y) / vol_row(); return VH_SRC; }
-    return VH_NONE;
+    const AudioList *o = audio_sinks(), *in = audio_sources();
+    if (o->n > 0 && y >= L->out_y0 && y < L->out_y0 + o->n * PX(30)) { *source = false; *idx = (y - L->out_y0) / PX(30); return true; }
+    if (L->mic_y && in->n > 0 && y >= L->in_y0 && y < L->in_y0 + in->n * PX(30)) { *source = true; *idx = (y - L->in_y0) / PX(30); return true; }
+    return false;
 }
 
-static void vol_slider_draw(cairo_t *cr, int y, int pct, bool muted)
+static void glyph_mic(cairo_t *cr, double x, double y, double s, uint32_t col, bool muted)
+{
+    cairo_save(cr);
+    cairo_translate(cr, x, y);
+    cairo_scale(cr, s / 24.0, s / 24.0);
+    set_rgb(cr, col, muted ? 0.55 : 1.0);
+    rounded_rect(cr, 9, 3, 6, 11, 3);
+    cairo_fill(cr);
+    cairo_set_line_width(cr, 1.8);
+    cairo_arc(cr, 12, 11, 6.5, 0.15 * M_PI, 0.85 * M_PI);
+    cairo_stroke(cr);
+    cairo_move_to(cr, 12, 17.5); cairo_line_to(cr, 12, 21);
+    cairo_move_to(cr, 8.5, 21); cairo_line_to(cr, 15.5, 21);
+    cairo_stroke(cr);
+    if (muted) {
+        set_rgb(cr, th.danger, 1.0);
+        cairo_set_line_width(cr, 2.2);
+        cairo_move_to(cr, 4, 4); cairo_line_to(cr, 20, 20);
+        cairo_stroke(cr);
+    }
+    cairo_restore(cr);
+}
+
+static void slider_draw(cairo_t *cr, int y, int pct, bool muted)
 {
     int x0 = vol_slider_x0(), x1 = vol_slider_x1();
     set_rgb(cr, th.hover, 1.0);
     rounded_rect(cr, x0, y - PX(3), x1 - x0, PX(6), PX(3));
     cairo_fill(cr);
     if (pct > 100) pct = 100;
+    if (pct < 0) pct = 0;
     int kx = x0 + (x1 - x0) * pct / 100;
     set_rgb(cr, muted ? th.dim : th.accent, 1.0);
     rounded_rect(cr, x0, y - PX(3), kx - x0, PX(6), PX(3));
@@ -1946,66 +1863,70 @@ static void vol_slider_draw(cairo_t *cr, int y, int pct, bool muted)
     cairo_fill(cr);
 }
 
-static void vol_devices_draw(cairo_t *cr, int hdr_y, int y0, const char *title, const AudioDev *d, int n, int hover_idx)
+static void device_rows_draw(cairo_t *cr, const AudioList *l, int title_y, int y0, const char *title, bool source)
 {
-    text_draw(cr, title, PX(18), hdr_y + PX(11), pop.w - PX(36), PX(11), true, th.dim, 1.0, 0);
-    for (int i = 0; i < n; i++) {
-        int y = y0 + i * vol_row();
-        bool hv = i == hover_idx;
-        if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, PX(6), y, pop.w - PX(12), vol_row(), PX(5)); cairo_fill(cr); }
-        set_rgb(cr, d[i].is_default ? th.accent : th.dim, 1.0);
-        cairo_set_line_width(cr, PX(1.5));
-        cairo_new_path(cr);
-        cairo_arc(cr, PX(20), y + vol_row() / 2.0, PX(5), 0, 2 * M_PI);
-        if (d[i].is_default) cairo_fill(cr); else cairo_stroke(cr);
-        text_draw(cr, d[i].desc, PX(34), y + vol_row() / 2.0, pop.w - PX(46), PX(12), d[i].is_default, th.fg, d[i].is_default ? 1.0 : 0.85, 0);
+    text_draw(cr, title, PX(16), title_y + PX(14), pop.w - PX(32), PX(11), false, th.dim, 1.0, 0);
+    for (int i = 0; i < l->n; i++) {
+        int y = y0 + i * PX(30);
+        bool hv = pop.hover == (source ? 2000 : 1000) + i;
+        if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, PX(6), y, pop.w - PX(12), PX(28), PX(6)); cairo_fill(cr); }
+        if (l->dev[i].is_default) {
+            set_rgb(cr, th.accent, 1.0);
+            cairo_arc(cr, PX(20), y + PX(14), PX(4.5), 0, 2 * M_PI);
+            cairo_fill(cr);
+        }
+        text_draw(cr, l->dev[i].name, PX(34), y + PX(14), pop.w - PX(48), PX(13), l->dev[i].is_default, th.fg,
+                  l->dev[i].is_default ? 1.0 : 0.85, 0);
     }
 }
 
 static void volume_draw(cairo_t *cr)
 {
     const VolInfo *v = vol_get();
-    const AudioState *a = audio_get();
-    VolLayout l;
-    vol_layout(&l);
-    int hi = -1, hk = VH_NONE;
-    if (pop.hover >= 0) { hk = pop.hover >> 8; hi = pop.hover & 0xff; if (hi == 0xff) hi = -1; }
-
-    char b[24];
+    VolLayout L = vol_layout();
     glyph_speaker(cr, PX(14), PX(10), PX(28), th.fg, v->pct, v->muted);
+    char b[24];
     snprintf(b, sizeof b, "%d%%", v->pct);
     text_draw(cr, b, pop.w - PX(16), PX(24), 0, PX(14), true, th.fg, 1.0, 2);
     text_draw(cr, T("Volume", "مستوى الصوت"), PX(52), PX(24), 0, PX(13), false, th.fg, 0.85, 0);
-    vol_slider_draw(cr, PX(58), v->pct, v->muted);
-    if (l.devs_out) vol_devices_draw(cr, l.sink_hdr, l.sink_y, T("OUTPUT DEVICE", "مخرج الصوت"), a->sink, a->nsink, hk == VH_SINK ? hi : -1);
+    slider_draw(cr, PX(58), v->pct, v->muted);
 
-    set_rgb(cr, th.dim, 0.4);
-    cairo_rectangle(cr, PX(10), l.mic_y - PX(3), pop.w - PX(20), 1);
-    cairo_fill(cr);
-    glyph_mic(cr, PX(14), l.mic_y + PX(9), PX(28), th.fg, a->mic_muted);
-    text_draw(cr, T("Microphone", "الميكروفون"), PX(52), l.mic_y + PX(23), 0, PX(13), false, th.fg, 0.85, 0);
-    if (a->mic_valid) {
-        snprintf(b, sizeof b, "%d%%", a->mic_pct);
-        text_draw(cr, b, pop.w - PX(16), l.mic_y + PX(23), 0, PX(14), true, th.fg, 1.0, 2);
-        vol_slider_draw(cr, l.mic_y + PX(58), a->mic_pct, a->mic_muted);
-    } else {
-        text_draw(cr, T("No microphone", "لا يوجد ميكروفون"), pop.w - PX(16), l.mic_y + PX(23), 0, PX(12), false, th.dim, 1.0, 2);
+    if (L.out_title)
+        device_rows_draw(cr, audio_sinks(), L.out_title, L.out_y0, T("Output device", "مخرج الصوت"), false);
+
+    if (L.mic_y) {
+        const VolInfo *m = mic_get();
+        set_rgb(cr, th.dim, 0.4);
+        cairo_rectangle(cr, PX(10), L.mic_y - PX(4), pop.w - PX(20), 1);
+        cairo_fill(cr);
+        glyph_mic(cr, PX(14), L.mic_y + PX(10), PX(28), th.fg, m->muted);
+        snprintf(b, sizeof b, "%d%%", m->valid ? m->pct : 0);
+        text_draw(cr, b, pop.w - PX(16), L.mic_y + PX(24), 0, PX(14), true, th.fg, 1.0, 2);
+        text_draw(cr, T("Microphone", "الميكروفون"), PX(52), L.mic_y + PX(24), 0, PX(13), false, th.fg, 0.85, 0);
+        slider_draw(cr, L.mic_y + PX(58), m->valid ? m->pct : 0, m->muted);
+        if (L.in_title)
+            device_rows_draw(cr, audio_sources(), L.in_title, L.in_y0, T("Input device", "مدخل الصوت"), true);
     }
-    if (l.devs_in) vol_devices_draw(cr, l.src_hdr, l.src_y, T("INPUT DEVICE", "مدخل الصوت"), a->src, a->nsrc, hk == VH_SRC ? hi : -1);
 }
 
-static void slider_drag(int x, bool mic)
+static int slider_pct(int x)
 {
-    static int64_t last;
     int x0 = vol_slider_x0(), x1 = vol_slider_x1();
     int pct = (x - x0) * 100 / (x1 - x0);
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
+    return pct < 0 ? 0 : pct > 100 ? 100 : pct;
+}
+
+static void volume_drag(int x)
+{
+    static int64_t last;
+    int pct = slider_pct(x);
     int64_t now = mono_ms();
     if (now - last < 70 && pct != 0 && pct != 100) return;
     last = now;
-    if (mic) mic_set(pct); else vol_set(pct);
+    if (pop.drag_mic) mic_set(pct); else vol_set(pct);
 }
+
+static void audio_changed_cb(void) { mark_dirty(); }
 
 /* ---- notification centre ---- */
 
@@ -2065,21 +1986,27 @@ static void notifs_open(Panel *p, PRegion *r)
 
 static void volume_open(Panel *p, PRegion *r)
 {
-    int w = PX(310);
-    VolLayout l;
-    vol_layout(&l);
+    int w = PX(300);
+    int h = vol_layout().height;
     int x, y;
-    anchor_xy(p, r, w, l.h, &x, &y);
-    popup_open(PK_VOLUME, R_VOL, x, y, w, l.h);
+    anchor_xy(p, r, w, h, &x, &y);
+    popup_open(PK_VOLUME, R_VOL, x, y, w, h);
     vol_refresh();
-    audio_refresh();
+    audio_refresh(audio_changed_cb);
 }
 
 static void popup_draw(void)
 {
     if (pop.kind == PK_NONE || !pop.surf) return;
     if (pop.kind == PK_NOTIFS) popup_resize(pop.w, nc_height());
-    if (pop.kind == PK_VOLUME) { VolLayout l; vol_layout(&l); popup_resize(pop.w, l.h); }
+    if (pop.kind == PK_VOLUME) {
+        int nh = vol_layout().height;
+        if (nh != pop.h) {
+            if (cfg.position != 0) { pop.y -= nh - pop.h; if (pop.y < 0) pop.y = 0; }
+            XMoveWindow(dpy, pop.win, pop.x, pop.y);
+            popup_resize(pop.w, nh);
+        }
+    }
     cairo_t *cr = cairo_create(pop.surf);
     set_rgb(cr, th.bg, 1.0);
     cairo_paint(cr);
@@ -2419,88 +2346,6 @@ static void set_dnd(bool on)
     mark_dirty();
 }
 
-/* ---- session / power ---- */
-
-static const char *power_label(PowerAction a)
-{
-    switch (a) {
-    case PWR_LOCK:     return T("Lock screen", "قفل الشاشة");
-    case PWR_SUSPEND:  return T("Suspend", "تعليق الجهاز");
-    case PWR_LOGOUT:   return T("Log out", "تسجيل الخروج");
-    case PWR_RESTART:  return T("Restart", "إعادة التشغيل");
-    case PWR_SHUTDOWN: return T("Shut down", "إيقاف التشغيل");
-    default: return "";
-    }
-}
-
-static void power_result(PowerAction a, bool ok, const char *msg)
-{
-    if (ok) return;
-    char t[128];
-    snprintf(t, sizeof t, "%s: %s", power_label(a), T("failed", "فشل"));
-    toast_message(t, msg);
-}
-
-static bool power_run(PowerAction a, char *err, size_t en) { return power_do(&cfg, a, power_result, err, en); }
-
-static void suspend_after_lock(void *ud)
-{
-    (void)ud;
-    char err[200];
-    if (!power_run(PWR_SUSPEND, err, sizeof err)) toast_message(T("Suspend failed", "فشل التعليق"), err);
-}
-
-static void act_power(PowerAction a)
-{
-    char err[200];
-    if (a == PWR_SUSPEND && cfg.lock_on_suspend) {
-        char c[8];
-        if (power_command(&cfg, PWR_LOCK, c, sizeof c) && power_run(PWR_LOCK, err, sizeof err)) {
-            timer_add(700, suspend_after_lock, NULL);       /* let the locker grab the screen first */
-            return;
-        }
-    }
-    if (!power_run(a, err, sizeof err)) toast_message(power_label(a), err);
-}
-
-static void menu_for_confirm(PowerAction a)
-{
-    menu_reset();
-    char l[128];
-    snprintf(l, sizeof l, "%s ✓", power_label(a));
-    menu_add(l, M_PWR_DO, a, false, false);
-    menu_add(T("Cancel", "إلغاء"), M_NONE, 0, false, false);
-    menu_show(last_menu_x, last_menu_y);
-}
-
-static void power_ask(PowerAction a)
-{
-    if (cfg.confirm_power && (a == PWR_LOGOUT || a == PWR_RESTART || a == PWR_SHUTDOWN)) menu_for_confirm(a);
-    else act_power(a);
-}
-
-static void menu_for_power(Panel *p, PRegion *r)
-{
-    menu_reset();
-    char c[8];
-    for (int a = 0; a < PWR__COUNT; a++) {
-        if (a == PWR_LOGOUT) menu_sep();
-        menu_add(power_label((PowerAction)a), M_PWR_ASK, a, false, !power_command(&cfg, (PowerAction)a, c, sizeof c));
-    }
-    menu_show(p->wx + r->x + r->w, cfg.position == 1 ? p->wy : p->wy + p->h);
-}
-
-static void menu_for_kbd(int rx, int ry)
-{
-    menu_reset();
-    for (int i = 0; i < kbd_ngroups; i++) {
-        char l[160];
-        snprintf(l, sizeof l, "%.60s  [%s]", kbd_name[i][0] ? kbd_name[i] : kbd_code[i], kbd_code[i]);
-        menu_add(l, M_KBD_SET, i, i == kbd_group, false);
-    }
-    menu_show(rx, ry);
-}
-
 static void menu_activate(int id, int arg, Window tw, int ti)
 {
     (void)ti;
@@ -2525,10 +2370,11 @@ static void menu_activate(int id, int arg, Window tw, int ti)
         break;
     }
     case M_TRAY_EXPAND: stt.tray_expanded = !stt.tray_expanded; save_state(); mark_dirty(); break;
-    case M_LOGOUT: power_ask(PWR_LOGOUT); break;
-    case M_PWR_ASK: power_ask((PowerAction)arg); break;
-    case M_PWR_DO: act_power((PowerAction)arg); break;
     case M_KBD_SET: kbd_set(arg); break;
+    case M_LOGOUT:
+        if (cmd_exists(cfg.session_cmd)) spawn_shell(cfg.session_cmd);
+        else toast_message(T("Nema Session was not found", "لم يتم العثور على Nema Session"), cfg.session_cmd);
+        break;
     default: break;
     }
 }
@@ -2570,6 +2416,13 @@ static void menu_for_launcher(int idx, int rx, int ry)
     menu_show(rx, ry);
 }
 
+static void menu_for_kbd(int rx, int ry)
+{
+    menu_reset();
+    for (int i = 0; i < kbd_ngroups; i++) menu_add(kbd_name[i][0] ? kbd_name[i] : kbd_code[i], M_KBD_SET, i, i == kbd_group, false);
+    menu_show(rx, ry);
+}
+
 static void menu_for_panel(int rx, int ry)
 {
     menu_reset();
@@ -2579,10 +2432,9 @@ static void menu_for_panel(int rx, int ry)
     menu_sep();
     menu_add(T("Do not disturb", "عدم الإزعاج"), M_DND, 0, stt.dnd, false);
     menu_add(T("Reload settings", "إعادة تحميل الإعدادات"), M_RELOAD, 0, false, false);
-    {
-        char c[8];
+    if (cmd_exists(cfg.session_cmd)) {
         menu_sep();
-        menu_add(T("Log out…", "تسجيل الخروج…"), M_LOGOUT, 0, false, !power_command(&cfg, PWR_LOGOUT, c, sizeof c));
+        menu_add(T("Log out…", "تسجيل الخروج…"), M_LOGOUT, 0, false, false);
     }
     menu_show(rx, ry);
 }
@@ -2656,17 +2508,14 @@ static void panel_press(Panel *p, XButtonEvent *e)
         if (b >= 1 && b <= 3) sni_click(r->arg, b, e->x_root, e->y_root);
         break;
     case R_KBD:
-        if (b == 1 || b == 5) kbd_next();
+        if (b == 1) kbd_next();
+        else if (b == 3) menu_for_kbd(e->x_root, e->y_root);
         else if (b == 4) kbd_prev();
-        else if (b == 3) menu_for_kbd(e->x_root, cfg.position == 1 ? p->wy : p->wy + p->h);
-        break;
-    case R_POWER:
-        if (b == 1 || b == 3) menu_for_power(p, r);
+        else if (b == 5) kbd_next();
         break;
     case R_VOL:
         if (b == 1) volume_open(p, r);
         else if (b == 3) vol_toggle_mute();
-        else if (b == 2) mic_toggle_mute();
         else if (b == 4) vol_adjust(cfg.volume_step);
         else if (b == 5) vol_adjust(-cfg.volume_step);
         break;
@@ -2730,16 +2579,20 @@ static void popup_press(XButtonEvent *e)
         break;
     }
     case PK_VOLUME: {
+        VolLayout L = vol_layout();
+        bool src;
         int idx;
-        int k = vol_hit(x, y, &idx);
-        if (e->button != 1) break;
-        if (k == VH_SPK) vol_toggle_mute();
-        else if (k == VH_MIC) mic_toggle_mute();
-        else if (k == VH_OUT_SLIDER) { pop.drag = 1; slider_drag(x, false); }
-        else if (k == VH_MIC_SLIDER) { pop.drag = 2; slider_drag(x, true); }
-        else if (k == VH_SINK) audio_set_default_sink(idx);
-        else if (k == VH_SRC) audio_set_default_source(idx);
-        mark_dirty();
+        if (vol_row_at(&L, y, &src, &idx)) {
+            if (e->button == 1) { audio_set_default(src, idx); mark_dirty(); }
+        } else if (y < PX(46)) {
+            if (x < PX(50)) vol_toggle_mute();
+        } else if (y < PX(80)) {
+            if (e->button == 1) { pop.dragging = true; pop.drag_mic = false; volume_drag(x); }
+        } else if (L.mic_y && y >= L.mic_y && y < L.mic_y + PX(46)) {
+            if (x < PX(50)) mic_toggle_mute();
+        } else if (L.mic_y && y >= L.mic_y + PX(46) && y < L.mic_y + PX(80)) {
+            if (e->button == 1) { pop.dragging = true; pop.drag_mic = true; volume_drag(x); }
+        }
         break;
     }
     case PK_NOTIFS: {
@@ -2812,55 +2665,22 @@ static bool is_own_window(Window w)
     return w == tray_owner || (pop.win && w == pop.win) || (toast.win && w == toast.win);
 }
 
-static KeyCode kbd_sc_key;
-static unsigned kbd_sc_mods;
-
-/* "super+space", "ctrl+shift+space", "none" ... -> keycode + modifiers */
-static void kbd_shortcut_parse(void)
-{
-    kbd_sc_key = 0;
-    kbd_sc_mods = 0;
-    char buf[32];
-    str_copy(buf, sizeof buf, cfg.kbd_shortcut);
-    if (!buf[0] || !strcasecmp(buf, "none")) return;
-    char *save = NULL, *key = NULL;
-    for (char *t = strtok_r(buf, "+", &save); t; t = strtok_r(NULL, "+", &save)) {
-        str_trim(t);
-        if (!strcasecmp(t, "super") || !strcasecmp(t, "win") || !strcasecmp(t, "mod4")) kbd_sc_mods |= Mod4Mask;
-        else if (!strcasecmp(t, "ctrl") || !strcasecmp(t, "control")) kbd_sc_mods |= ControlMask;
-        else if (!strcasecmp(t, "alt") || !strcasecmp(t, "mod1")) kbd_sc_mods |= Mod1Mask;
-        else if (!strcasecmp(t, "shift")) kbd_sc_mods |= ShiftMask;
-        else key = t;
-    }
-    KeySym ks = key ? XStringToKeysym(key) : NoSymbol;
-    if (ks == NoSymbol && key && key[0]) { char lc[32]; str_copy(lc, sizeof lc, key); for (char *c = lc; *c; c++) *c = (char)tolower((unsigned char)*c); ks = XStringToKeysym(lc); }
-    if (ks == NoSymbol || !kbd_sc_mods) { LOGW("kbd_shortcut '%s' is not valid (use e.g. super+space)", cfg.kbd_shortcut); return; }
-    kbd_sc_key = XKeysymToKeycode(dpy, ks);
-}
-
 static void grab_keys(void)
 {
     XUngrabKey(dpy, AnyKey, AnyModifier, root);
-    kbd_shortcut_parse();
-    if (!cfg.shortcuts && !kbd_sc_key) return;
+    if (!cfg.shortcuts) return;
     g_keygrab_failed = false;
     unsigned locks[4] = { 0, LockMask, Mod2Mask, LockMask | Mod2Mask };
     for (int l = 0; l < 4; l++) {
-        for (int i = 0; cfg.shortcuts && i < 9; i++) {
+        for (int i = 0; i < 9; i++) {
             KeyCode kc = XKeysymToKeycode(dpy, (KeySym)(XK_1 + i));
             if (!kc) continue;
             XGrabKey(dpy, kc, Mod4Mask | locks[l], root, False, GrabModeAsync, GrabModeAsync);
             XGrabKey(dpy, kc, Mod4Mask | ShiftMask | locks[l], root, False, GrabModeAsync, GrabModeAsync);
         }
-        if (kbd_sc_key) XGrabKey(dpy, kbd_sc_key, kbd_sc_mods | locks[l], root, False, GrabModeAsync, GrabModeAsync);
-        static const KeySym media[] = { XF86XK_AudioRaiseVolume, XF86XK_AudioLowerVolume, XF86XK_AudioMute, XF86XK_AudioMicMute };
-        for (int k = 0; k < 4; k++) {
-            KeyCode mk = XKeysymToKeycode(dpy, media[k]);
-            if (mk) XGrabKey(dpy, mk, locks[l], root, False, GrabModeAsync, GrabModeAsync);
-        }
         KeyCode lf = XKeysymToKeycode(dpy, XK_Left), rt = XKeysymToKeycode(dpy, XK_Right);
-        if (cfg.shortcuts && lf) XGrabKey(dpy, lf, ControlMask | Mod1Mask | locks[l], root, False, GrabModeAsync, GrabModeAsync);
-        if (cfg.shortcuts && rt) XGrabKey(dpy, rt, ControlMask | Mod1Mask | locks[l], root, False, GrabModeAsync, GrabModeAsync);
+        if (lf) XGrabKey(dpy, lf, ControlMask | Mod1Mask | locks[l], root, False, GrabModeAsync, GrabModeAsync);
+        if (rt) XGrabKey(dpy, rt, ControlMask | Mod1Mask | locks[l], root, False, GrabModeAsync, GrabModeAsync);
     }
     XSync(dpy, False);
     if (g_keygrab_failed) LOGW("some workspace shortcuts are already grabbed by another program");
@@ -2870,13 +2690,6 @@ static void global_key(XKeyEvent *e)
 {
     unsigned mods = e->state & (ShiftMask | ControlMask | Mod1Mask | Mod4Mask);
     KeySym ks = XLookupKeysym(e, 0);
-    LOGD("key: code=%u state=0x%x mods=0x%x (want code=%u mods=0x%x)", e->keycode, e->state, mods, kbd_sc_key, kbd_sc_mods);
-    if (kbd_sc_key && e->keycode == kbd_sc_key && mods == kbd_sc_mods) { kbd_next(); return; }
-    if (!mods && ks == XF86XK_AudioRaiseVolume) { vol_adjust(cfg.volume_step); return; }
-    if (!mods && ks == XF86XK_AudioLowerVolume) { vol_adjust(-cfg.volume_step); return; }
-    if (!mods && ks == XF86XK_AudioMute) { vol_toggle_mute(); return; }
-    if (!mods && ks == XF86XK_AudioMicMute) { mic_toggle_mute(); return; }
-    if (!cfg.shortcuts) return;
     if (mods == Mod4Mask && ks >= XK_1 && ks <= XK_9) act_switch_desktop((unsigned long)(ks - XK_1));
     else if (mods == (Mod4Mask | ShiftMask) && ks >= XK_1 && ks <= XK_9 && active_win && !is_own_window(active_win)) {
         act_move_to_desktop(active_win, (unsigned long)(ks - XK_1));
@@ -2917,14 +2730,11 @@ static void handle_event(XEvent *ev)
         break;
     }
     case ButtonRelease:
-        if (pop.kind == PK_VOLUME && pop.drag) {
-            bool mic = pop.drag == 2;
-            pop.drag = 0;
+        if (pop.kind == PK_VOLUME && pop.dragging) {
+            pop.dragging = false;
             if (ev->xbutton.window == pop.win) {
-                int x0 = vol_slider_x0(), x1 = vol_slider_x1();
-                int pct = (ev->xbutton.x - x0) * 100 / (x1 - x0);
-                pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
-                if (mic) mic_set(pct); else vol_set(pct);
+                int pct = slider_pct(ev->xbutton.x);
+                if (pop.drag_mic) mic_set(pct); else vol_set(pct);
             }
         }
         break;
@@ -2934,14 +2744,13 @@ static void handle_event(XEvent *ev)
             if (pop.kind == PK_MENU) {
                 int i = menu_item_at(ev->xmotion.y);
                 if (i != pop.hover) { pop.hover = i; mark_dirty(); }
-            } else if (pop.kind == PK_VOLUME) {
-                if (pop.drag) slider_drag(ev->xmotion.x, pop.drag == 2);
-                else {
-                    int idx;
-                    int k = vol_hit(ev->xmotion.x, ev->xmotion.y, &idx);
-                    int h = (k == VH_SINK || k == VH_SRC) ? (k << 8 | idx) : -1;
-                    if (h != pop.hover) { pop.hover = h; mark_dirty(); }
-                }
+            } else if (pop.kind == PK_VOLUME && pop.dragging) volume_drag(ev->xmotion.x);
+            else if (pop.kind == PK_VOLUME) {
+                VolLayout L = vol_layout();
+                bool src;
+                int idx, hv = -1;
+                if (vol_row_at(&L, ev->xmotion.y, &src, &idx)) hv = (src ? 2000 : 1000) + idx;
+                if (hv != pop.hover) { pop.hover = hv; mark_dirty(); }
             }
             break;
         }
@@ -3061,21 +2870,6 @@ static void apply_config(void)
     mark_dirty();
 }
 
-/* After waking up: redraw everything from fresh data, re-grab keys, re-read devices. */
-static void apply_after_resume(void)
-{
-    kbd_reload();
-    vol_refresh();
-    audio_refresh();
-    clients_update();
-    desktops_update();
-    active_update();
-    panels_sync();
-    grab_keys();
-    clock_tick(NULL);
-    mark_dirty();
-}
-
 static void config_reload(const char *why)
 {
     Config nc;
@@ -3085,7 +2879,6 @@ static void config_reload(const char *why)
     cfg = nc;
     apply_config();
     grab_keys();
-    kbd_apply_config();
     if (w > 0) toast_message(T("Settings loaded with warnings", "تم تحميل الإعدادات مع تحذيرات"), T("See ~/.local/state/nema/panel.log", "راجع ~/.local/state/nema/panel.log"));
 }
 
@@ -3145,53 +2938,19 @@ static void ipc_command(char *line, char *reply, size_t n)
         int w = atoi(arg);
         if (w >= 1 && (unsigned long)w <= ndesktops) { act_switch_desktop((unsigned long)w - 1); snprintf(reply, n, "ok\n"); }
         else snprintf(reply, n, "error: workspace out of range (1-%lu)\n", ndesktops);
-    } else if (!strcmp(line, "power")) {
-        PowerAction a;
-        char err[200];
-        if (!power_parse(arg, &a)) snprintf(reply, n, "error: usage: power lock|suspend|logout|restart|shutdown\n");
-        else {
-            char cmd[300];
-            power_command(&cfg, a, cmd, sizeof cmd);
-            if (a == PWR_SUSPEND && cfg.lock_on_suspend) { act_power(a); snprintf(reply, n, "ok %s (lock first) cmd=%s\n", arg, cmd); }
-            else if (power_run(a, err, sizeof err)) snprintf(reply, n, "ok %s cmd=%s\n", arg, cmd);
-            else snprintf(reply, n, "error: %s\n", err);
-        }
-    } else if (!strcmp(line, "kbd")) {
-        if (!strcmp(arg, "next")) kbd_next();
-        else if (!strcmp(arg, "prev")) kbd_prev();
-        else if (arg[0] >= '0' && arg[0] <= '9') kbd_set(atoi(arg));
-        XSync(dpy, False);
-        snprintf(reply, n, "ok group=%d code=%s name=\"%s\" groups=%d\n", kbd_group, kbd_code[kbd_group & 3], kbd_name[kbd_group & 3], kbd_ngroups);
-    } else if (!strcmp(line, "volume")) {
-        if (!strcmp(arg, "mute")) vol_toggle_mute();
-        else if (arg[0] >= '0' && arg[0] <= '9') vol_set(atoi(arg));
-        else if (!strcmp(arg, "up")) vol_adjust(cfg.volume_step);
-        else if (!strcmp(arg, "down")) vol_adjust(-cfg.volume_step);
-        snprintf(reply, n, "ok volume=%d muted=%d\n", vol_get()->pct, vol_get()->muted);
-    } else if (!strcmp(line, "mic")) {
-        if (!strcmp(arg, "mute")) mic_toggle_mute();
-        else if (arg[0] >= '0' && arg[0] <= '9') mic_set(atoi(arg));
-        snprintf(reply, n, "ok mic=%d muted=%d\n", audio_get()->mic_pct, audio_get()->mic_muted);
-    } else if (!strcmp(line, "popup")) {   /* debug/test: geometry of the open popup */
-        if (popup_is_open()) snprintf(reply, n, "open kind=%d %d %d %d %d scale=%.2f\n", pop.kind, pop.x, pop.y, pop.w, pop.h, g_scale);
-        else snprintf(reply, n, "closed\n");
-    } else if (!strcmp(line, "regions")) {   /* debug/test: screen position of every clickable region of panel 0 */
-        static const char *kn[] = { "none", "start", "ws", "task", "launch", "traytoggle", "sni", "kbd", "vol", "net", "bat", "notif", "clock", "power" };
-        size_t o = 0;
-        reply[0] = 0;
-        if (npanels) for (int i = 0; i < panels[0].nreg && o + 64 < n; i++) {
-            PRegion *r = &panels[0].reg[i];
-            if (r->kind == R_TASK || r->kind == R_WS) continue;
-            o += (size_t)snprintf(reply + o, n - o, "%s %d %d %d %d\n", kn[r->kind], panels[0].wx + r->x, panels[0].wy + r->y, r->w, r->h);
-        }
-        if (!o) snprintf(reply, n, "none\n");
-    } else if (!strcmp(line, "simulate-resume")) { apply_after_resume(); snprintf(reply, n, "ok\n"); }
-    else if (!strcmp(line, "status")) {
+    } else if (!strcmp(line, "status")) {
         snprintf(reply, n, "ok version=%s windows=%d workspaces=%lu current=%lu notifications=%d dnd=%d tray=%d sni=%d dbus_notifications=%d dbus_sni=%d panels=%d scale=%.2f\n",
                  NEMA_VERSION, nclients, ndesktops, cur_desktop + 1, nnotifs, stt.dnd, ntray, sni_count(),
                  nbus_has_notifications(), nbus_has_sni(), npanels, g_scale);
-    } else if (!strcmp(line, "quit")) { ev_quit = true; snprintf(reply, n, "ok\n"); }
-    else snprintf(reply, n, "error: unknown command (reload, toggle-start, dnd [on|off], notify S | B, clear, workspace N, power ACTION, kbd [next|prev|N], volume [N|up|down|mute], mic [N|mute], status, quit)\n");
+        size_t used = strlen(reply);
+        if (used < n)
+            snprintf(reply + used - 1, n - used + 1, " kbd=%s kbd_groups=%d kbd_index=%d volume=%d muted=%d\n",
+                     kbd_ngroups > 0 ? kbd_code[kbd_group & 3] : "-", kbd_ngroups, kbd_group, vol_get()->pct, vol_get()->muted);
+    } else if (!strcmp(line, "kbd-next")) { kbd_next(); snprintf(reply, n, "ok\n"); }
+    else if (!strcmp(line, "kbd-prev")) { kbd_prev(); snprintf(reply, n, "ok\n"); }
+    else if (!strcmp(line, "kbd-set")) { kbd_set(atoi(arg)); snprintf(reply, n, "ok\n"); }
+    else if (!strcmp(line, "quit")) { ev_quit = true; snprintf(reply, n, "ok\n"); }
+    else snprintf(reply, n, "error: unknown command (reload, toggle-start, dnd [on|off], notify S | B, clear, workspace N, status, quit)\n");
 }
 
 typedef struct { bool used; int fd; char buf[512]; size_t len; int tid; } IpcClient;
@@ -3271,7 +3030,7 @@ static bool ipc_init(void)
 
 static int ctl_main(int argc, char **argv)
 {
-    if (argc < 1) { fprintf(stderr, "usage: nema-panel ctl <reload|toggle-start|dnd [on|off]|notify S | B|clear|workspace N|power ACTION|kbd [next|prev|N]|volume [N|up|down|mute]|mic [N|mute]|status|quit>\n"); return 2; }
+    if (argc < 1) { fprintf(stderr, "usage: nema-panel ctl <reload|toggle-start|dnd [on|off]|notify S | B|clear|workspace N|status|quit>\n"); return 2; }
     char line[512] = "";
     for (int i = 0; i < argc; i++) {
         if (i) strncat(line, " ", sizeof line - strlen(line) - 1);
@@ -3367,7 +3126,7 @@ static void usage(void)
 {
     puts("Nema Panel " NEMA_VERSION "\n"
          "usage: nema-panel [options]\n"
-         "       nema-panel ctl <command>      (reload, toggle-start, dnd [on|off], notify S | B, clear, workspace N, power ACTION, kbd [next|prev|N], volume [N|up|down|mute], mic [N|mute], status, quit)\n"
+         "       nema-panel ctl <command>      (reload, toggle-start, dnd [on|off], notify S | B, clear, workspace N, status, quit)\n"
          "options:\n"
          "  -v, --verbose       log debug output to stderr too\n"
          "      --no-supervisor run without the crash-restart supervisor\n"
@@ -3431,9 +3190,6 @@ int main(int argc, char **argv)
     tray_init();
     kbd_init();
     vol_init(vol_changed_cb);
-    audio_init(vol_changed_cb);
-    audio_refresh();
-    kbd_apply_config();
     nbus_init(cfg.enable_notifications, cfg.enable_sni);
     desktops_update();
     clients_update();

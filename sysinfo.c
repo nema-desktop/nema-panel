@@ -252,3 +252,169 @@ void vol_toggle_mute(void)
         schedule_refresh();
     }
 }
+
+/* ------------------------------------------------- audio devices and mic */
+
+static AudioList g_sinks, g_sources;
+static VolInfo   minfo;
+static void    (*audio_changed)(void);
+static bool      busy_sinks, busy_sources, busy_mic;
+
+bool audio_devices_supported(void) { detect_backend(); return cmd_exists("pactl") || cmd_exists("wpctl"); }
+const AudioList *audio_sinks(void)   { return &g_sinks; }
+const AudioList *audio_sources(void) { return &g_sources; }
+const VolInfo   *mic_get(void)       { return &minfo; }
+
+/* One line per device: "<*|-> TAB id TAB description" */
+static void parse_devices(const char *out, AudioList *dst)
+{
+    AudioList n;
+    memset(&n, 0, sizeof n);
+    const char *p = out;
+    while (*p && n.n < MAX_AUDIO_DEV) {
+        const char *eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        char line[256];
+        if (len >= sizeof line) len = sizeof line - 1;
+        memcpy(line, p, len);
+        line[len] = 0;
+        p = eol ? eol + 1 : p + len;
+        char *t1 = strchr(line, '\t');
+        if (!t1 || (line[0] != '*' && line[0] != '-')) continue;
+        char *t2 = strchr(t1 + 1, '\t');
+        if (!t2) continue;
+        *t1 = 0; *t2 = 0;
+        AudioDev *d = &n.dev[n.n++];
+        d->is_default = line[0] == '*';
+        str_copy(d->id, sizeof d->id, t1 + 1);
+        str_copy(d->name, sizeof d->name, t2 + 1);
+        str_trim(d->name);
+    }
+    if (n.n != dst->n || memcmp(&n, dst, sizeof n) != 0) {
+        *dst = n;
+        if (audio_changed) audio_changed();
+    }
+}
+
+static void sinks_done(const char *out, void *ud)   { (void)ud; busy_sinks = false; parse_devices(out, &g_sinks); }
+static void sources_done(const char *out, void *ud) { (void)ud; busy_sources = false; parse_devices(out, &g_sources); }
+
+static void mic_done(const char *out, void *ud)
+{
+    (void)ud;
+    busy_mic = false;
+    VolInfo n = minfo;
+    n.valid = false;
+    /* "<pct> <muted yes|no>" is produced by the script below */
+    int pct;
+    char m[8] = "";
+    if (sscanf(out, "%d %7s", &pct, m) >= 1 && pct >= 0) {
+        n.pct = pct > 150 ? 150 : pct;
+        n.muted = !strcmp(m, "yes");
+        n.valid = true;
+    }
+    if (n.valid != minfo.valid || n.pct != minfo.pct || n.muted != minfo.muted) {
+        minfo = n;
+        if (audio_changed) audio_changed();
+    }
+}
+
+void audio_refresh(void (*changed)(void))
+{
+    detect_backend();
+    if (changed) audio_changed = changed;
+    if (cmd_exists("pactl")) {
+        if (!busy_sinks) {
+            char *a[] = { "sh", "-c",
+                "d=$(pactl get-default-sink 2>/dev/null); pactl list sinks 2>/dev/null | "
+                "awk -v d=\"$d\" '$1==\"Name:\"{n=$2} $1==\"Description:\"{sub(/^[ \\t]*Description:[ \\t]*/,\"\"); "
+                "printf \"%s\\t%s\\t%s\\n\", (n==d?\"*\":\"-\"), n, substr($0,1,60)}'", NULL };
+            busy_sinks = run_async(a, sinks_done, NULL);
+        }
+        if (!busy_sources) {
+            char *a[] = { "sh", "-c",
+                "d=$(pactl get-default-source 2>/dev/null); pactl list sources 2>/dev/null | "
+                "awk -v d=\"$d\" '$1==\"Name:\"{n=$2} $1==\"Description:\" && n !~ /\\.monitor$/{sub(/^[ \\t]*Description:[ \\t]*/,\"\"); "
+                "printf \"%s\\t%s\\t%s\\n\", (n==d?\"*\":\"-\"), n, substr($0,1,60)}'", NULL };
+            busy_sources = run_async(a, sources_done, NULL);
+        }
+        if (!busy_mic) {
+            char *a[] = { "sh", "-c",
+                "v=$(pactl get-source-volume @DEFAULT_SOURCE@ 2>/dev/null | grep -o '[0-9]*%' | head -n 1 | tr -d %); "
+                "m=$(pactl get-source-mute @DEFAULT_SOURCE@ 2>/dev/null | awk '{print $2}'); "
+                "[ -n \"$v\" ] && echo \"$v $m\"", NULL };
+            busy_mic = run_async(a, mic_done, NULL);
+        }
+    } else if (cmd_exists("wpctl")) {
+        /* wpctl status: "  *   51. Name   [vol: 0.40]" inside the "Sinks:" / "Sources:" blocks */
+        const char *tpl =
+            "wpctl status 2>/dev/null | awk -v want=%s '"
+            "/Sinks:/ {s=\"sink\"; next} /Sources:/ {s=\"source\"; next} /Sink endpoints:|Source endpoints:|Streams:|Filters:|Devices:/ {s=\"\"} "
+            "s==want && /[0-9]+\\./ {l=$0; d=(l ~ /\\*/)?\"*\":\"-\"; sub(/^[^0-9]*/,\"\",l); id=l; sub(/\\..*/,\"\",id); "
+            "sub(/^[0-9]+\\.[ ]*/,\"\",l); sub(/[ ]*\\[vol:.*$/,\"\",l); printf \"%%s\\t%%s\\t%%s\\n\", d, id, substr(l,1,60)}'";
+        char script[1024];
+        if (!busy_sinks) {
+            snprintf(script, sizeof script, tpl, "sink");
+            char *a[] = { "sh", "-c", script, NULL };
+            busy_sinks = run_async(a, sinks_done, NULL);
+        }
+        if (!busy_sources) {
+            snprintf(script, sizeof script, tpl, "source");
+            char *a[] = { "sh", "-c", script, NULL };
+            busy_sources = run_async(a, sources_done, NULL);
+        }
+        if (!busy_mic) {
+            char *a[] = { "sh", "-c",
+                "o=$(wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null); [ -n \"$o\" ] && "
+                "echo \"$o\" | awk '{printf \"%d %s\\n\", $2*100+0.5, ($3==\"[MUTED]\")?\"yes\":\"no\"}'", NULL };
+            busy_mic = run_async(a, mic_done, NULL);
+        }
+    }
+}
+
+static void delayed_audio_refresh(void *ud) { (void)ud; audio_refresh(NULL); }
+
+void audio_set_default(bool source, int idx)
+{
+    const AudioList *l = source ? &g_sources : &g_sinks;
+    if (idx < 0 || idx >= l->n) return;
+    const char *id = l->dev[idx].id;
+    bool ok = false;
+    if (cmd_exists("pactl")) {
+        const char *sink_script =
+            "pactl set-default-sink \"$1\" && for i in $(pactl list short sink-inputs | cut -f1); do pactl move-sink-input \"$i\" \"$1\"; done";
+        const char *src_script =
+            "pactl set-default-source \"$1\" && for i in $(pactl list short source-outputs | cut -f1); do pactl move-source-output \"$i\" \"$1\"; done";
+        char *a[] = { "sh", "-c", (char *)(source ? src_script : sink_script), "sh", (char *)id, NULL };
+        ok = run_async(a, NULL, NULL);
+    } else if (cmd_exists("wpctl")) {
+        char *a[] = { "wpctl", "set-default", (char *)id, NULL };
+        ok = run_async(a, NULL, NULL);
+    }
+    if (ok) {
+        for (int i = 0; i < ((AudioList *)l)->n; i++) ((AudioList *)l)->dev[i].is_default = i == idx;
+        if (audio_changed) audio_changed();
+        schedule_refresh();
+        timer_add(400, delayed_audio_refresh, NULL);
+    }
+}
+
+void mic_set(int pct)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    char v[16];
+    snprintf(v, sizeof v, "%d%%", pct);
+    bool ok = false;
+    if (cmd_exists("pactl")) { char *a[] = { "pactl", "set-source-volume", "@DEFAULT_SOURCE@", v, NULL }; ok = run_async(a, NULL, NULL); }
+    else if (cmd_exists("wpctl")) { char *a[] = { "wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SOURCE@", v, NULL }; ok = run_async(a, NULL, NULL); }
+    if (ok) { minfo.pct = pct; minfo.valid = true; if (audio_changed) audio_changed(); }
+}
+
+void mic_toggle_mute(void)
+{
+    bool ok = false;
+    if (cmd_exists("pactl")) { char *a[] = { "pactl", "set-source-mute", "@DEFAULT_SOURCE@", "toggle", NULL }; ok = run_async(a, NULL, NULL); }
+    else if (cmd_exists("wpctl")) { char *a[] = { "wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle", NULL }; ok = run_async(a, NULL, NULL); }
+    if (ok) { minfo.muted = !minfo.muted; if (audio_changed) audio_changed(); }
+}

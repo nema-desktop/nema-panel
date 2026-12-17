@@ -1,0 +1,598 @@
+diff -ruN a/Makefile b/Makefile
+--- a/Makefile	2026-12-17 05:38:27.656841576 +0000
++++ b/Makefile	2026-12-17 05:38:27.658120560 +0000
+@@ -16,6 +16,7 @@
+ endif
+ 
+ PREFIX  ?= /usr/local
++SYSCONFDIR ?= /etc
+ OBJS    := main.o util.o config.o icons.o sysinfo.o dbus.o
+ 
+ nema-panel: $(OBJS)
+@@ -27,6 +28,8 @@
+ install: nema-panel
+ 	install -Dm755 nema-panel $(DESTDIR)$(PREFIX)/bin/nema-panel
+ 	install -Dm644 panel.conf.example $(DESTDIR)$(PREFIX)/share/nema/panel.conf.example
++	# Started automatically at login by sessions that honour XDG autostart (Nema Desktop does)
++	install -Dm644 nema-panel.desktop $(DESTDIR)$(SYSCONFDIR)/xdg/autostart/nema-panel.desktop
+ 
+ clean:
+ 	rm -f $(OBJS) nema-panel
+diff -ruN a/README.md b/README.md
+--- a/README.md	2026-12-17 05:38:27.659268579 +0000
++++ b/README.md	2026-12-17 05:38:27.660598836 +0000
+@@ -16,3 +16,18 @@
+ 
+ ## الاختبار
+ `tests/fakewm.c` يحاكي مدير نوافذ EWMH وأيقونة XEmbed، و`tests/click.c` يرسل نقرات اصطناعية (يعمل على Xvfb).
++
++## Sound devices, microphone and keyboard layout
++
++- **Volume popup** (click the speaker): output volume, the list of **output devices**,
++  the **microphone** level and mute, and the list of **input devices**. Choosing a
++  device makes it the default and moves the streams that are playing. It uses
++  `pactl` (PulseAudio or PipeWire with pipewire-pulse); with only `wpctl` the
++  devices come from `wpctl status`. Without either, only the volume is shown.
++- **Keyboard layout**: the indicator shows the current layout (EN, AR...). Left click or
++  mouse wheel switch, right click opens the list of layouts. It follows any change,
++  including the XKB shortcut (for example Alt+Shift) and `nema-panel ctl kbd-next`,
++  `kbd-prev`, `kbd-set N`.
++- `nema-panel ctl status` also prints `kbd=`, `kbd_index=`, `volume=` and `muted=`.
++- `make install` also installs `/etc/xdg/autostart/nema-panel.desktop`, so that the panel
++  starts by itself at login in sessions that honour XDG autostart (Nema Desktop does).
+diff -ruN a/main.c b/main.c
+--- a/main.c	2026-12-17 05:38:27.650110321 +0000
++++ b/main.c	2026-12-17 05:38:27.651292726 +0000
+@@ -716,6 +716,7 @@
+ 
+ static int  kbd_ngroups, kbd_group;
+ static char kbd_code[4][8] = { "G1", "G2", "G3", "G4" };
++static char kbd_name[4][48];
+ 
+ static void kbd_short(const char *name, char *out, size_t n)
+ {
+@@ -744,7 +745,7 @@
+             Atom a = d->names->groups[i];
+             if (!a) continue;
+             char *nm = XGetAtomName(dpy, a);
+-            if (nm) { kbd_short(nm, kbd_code[i], sizeof kbd_code[i]); XFree(nm); cnt = i + 1; }
++            if (nm) { kbd_short(nm, kbd_code[i], sizeof kbd_code[i]); str_copy(kbd_name[i], sizeof kbd_name[i], nm); XFree(nm); cnt = i + 1; }
+         }
+         kbd_ngroups = cnt;
+     }
+@@ -770,6 +771,16 @@
+     if (kbd_ngroups > 1) XkbLockGroup(dpy, XkbUseCoreKbd, (unsigned)((kbd_group + 1) % kbd_ngroups));
+ }
+ 
++static void kbd_prev(void)
++{
++    if (kbd_ngroups > 1) XkbLockGroup(dpy, XkbUseCoreKbd, (unsigned)((kbd_group + kbd_ngroups - 1) % kbd_ngroups));
++}
++
++static void kbd_set(int g)
++{
++    if (g >= 0 && g < kbd_ngroups) XkbLockGroup(dpy, XkbUseCoreKbd, (unsigned)g);
++}
++
+ /* ----------------------------------------------- cached indicators */
+ 
+ static BatteryInfo g_bat;
+@@ -1535,7 +1546,7 @@
+ typedef enum { PK_NONE, PK_MENU, PK_CALENDAR, PK_VOLUME, PK_NOTIFS } PopKind;
+ typedef enum {
+     M_NONE, M_ACTIVATE, M_MINIMIZE, M_MAXIMIZE, M_CLOSE, M_MOVE_WS, M_PIN, M_UNPIN, M_LAUNCH,
+-    M_POS_TOP, M_POS_BOTTOM, M_AUTOHIDE, M_DND, M_RELOAD, M_TRAY_HIDE, M_TRAY_SNI_HIDE, M_TRAY_EXPAND, M_LOGOUT
++    M_POS_TOP, M_POS_BOTTOM, M_AUTOHIDE, M_DND, M_RELOAD, M_TRAY_HIDE, M_TRAY_SNI_HIDE, M_TRAY_EXPAND, M_LOGOUT, M_KBD_SET
+ } MenuId;
+ typedef struct { char label[96]; int id, arg; bool sep, check, disabled; } MenuItem;
+ 
+@@ -1551,7 +1562,7 @@
+     RKind owner;
+     int cal_y, cal_m;
+     int tid;
+-    bool dragging;
++    bool dragging, drag_mic;
+     char sni_id[64];
+ } pop;
+ 
+@@ -1779,26 +1790,72 @@
+     cal_today();
+ }
+ 
+-/* ---- volume ---- */
++/* ---- volume, output device, microphone ---- */
+ 
+ static int vol_slider_x0(void) { return PX(18); }
+ static int vol_slider_x1(void) { return pop.w - PX(18); }
+ 
+-static void volume_draw(cairo_t *cr)
++typedef struct { int out_title, out_y0, mic_y, in_title, in_y0, height; } VolLayout;
++
++static VolLayout vol_layout(void)
+ {
+-    const VolInfo *v = vol_get();
+-    glyph_speaker(cr, PX(14), PX(10), PX(28), th.fg, v->pct, v->muted);
+-    char b[24];
+-    snprintf(b, sizeof b, "%d%%", v->pct);
+-    text_draw(cr, b, pop.w - PX(16), PX(24), 0, PX(14), true, th.fg, 1.0, 2);
+-    text_draw(cr, T("Volume", "مستوى الصوت"), PX(52), PX(24), 0, PX(13), false, th.fg, 0.85, 0);
+-    int x0 = vol_slider_x0(), x1 = vol_slider_x1(), y = PX(58);
++    VolLayout L;
++    memset(&L, 0, sizeof L);
++    const AudioList *o = audio_sinks(), *in = audio_sources();
++    int y = PX(84);
++    if (o->n > 0) { L.out_title = y; y += PX(24); L.out_y0 = y; y += o->n * PX(30); }
++    if (mic_get()->valid || in->n > 0) {
++        y += PX(8);
++        L.mic_y = y;
++        y += PX(84);
++        if (in->n > 0) { L.in_title = y; y += PX(24); L.in_y0 = y; y += in->n * PX(30); }
++    }
++    L.height = y + PX(8);
++    return L;
++}
++
++/* Which device row is at y? */
++static bool vol_row_at(const VolLayout *L, int y, bool *source, int *idx)
++{
++    const AudioList *o = audio_sinks(), *in = audio_sources();
++    if (o->n > 0 && y >= L->out_y0 && y < L->out_y0 + o->n * PX(30)) { *source = false; *idx = (y - L->out_y0) / PX(30); return true; }
++    if (L->mic_y && in->n > 0 && y >= L->in_y0 && y < L->in_y0 + in->n * PX(30)) { *source = true; *idx = (y - L->in_y0) / PX(30); return true; }
++    return false;
++}
++
++static void glyph_mic(cairo_t *cr, double x, double y, double s, uint32_t col, bool muted)
++{
++    cairo_save(cr);
++    cairo_translate(cr, x, y);
++    cairo_scale(cr, s / 24.0, s / 24.0);
++    set_rgb(cr, col, muted ? 0.55 : 1.0);
++    rounded_rect(cr, 9, 3, 6, 11, 3);
++    cairo_fill(cr);
++    cairo_set_line_width(cr, 1.8);
++    cairo_arc(cr, 12, 11, 6.5, 0.15 * M_PI, 0.85 * M_PI);
++    cairo_stroke(cr);
++    cairo_move_to(cr, 12, 17.5); cairo_line_to(cr, 12, 21);
++    cairo_move_to(cr, 8.5, 21); cairo_line_to(cr, 15.5, 21);
++    cairo_stroke(cr);
++    if (muted) {
++        set_rgb(cr, th.danger, 1.0);
++        cairo_set_line_width(cr, 2.2);
++        cairo_move_to(cr, 4, 4); cairo_line_to(cr, 20, 20);
++        cairo_stroke(cr);
++    }
++    cairo_restore(cr);
++}
++
++static void slider_draw(cairo_t *cr, int y, int pct, bool muted)
++{
++    int x0 = vol_slider_x0(), x1 = vol_slider_x1();
+     set_rgb(cr, th.hover, 1.0);
+     rounded_rect(cr, x0, y - PX(3), x1 - x0, PX(6), PX(3));
+     cairo_fill(cr);
+-    int pct = v->pct > 100 ? 100 : v->pct;
++    if (pct > 100) pct = 100;
++    if (pct < 0) pct = 0;
+     int kx = x0 + (x1 - x0) * pct / 100;
+-    set_rgb(cr, v->muted ? th.dim : th.accent, 1.0);
++    set_rgb(cr, muted ? th.dim : th.accent, 1.0);
+     rounded_rect(cr, x0, y - PX(3), kx - x0, PX(6), PX(3));
+     cairo_fill(cr);
+     set_rgb(cr, th.fg, 1.0);
+@@ -1806,19 +1863,71 @@
+     cairo_fill(cr);
+ }
+ 
+-static void volume_drag(int x)
++static void device_rows_draw(cairo_t *cr, const AudioList *l, int title_y, int y0, const char *title, bool source)
++{
++    text_draw(cr, title, PX(16), title_y + PX(14), pop.w - PX(32), PX(11), false, th.dim, 1.0, 0);
++    for (int i = 0; i < l->n; i++) {
++        int y = y0 + i * PX(30);
++        bool hv = pop.hover == (source ? 2000 : 1000) + i;
++        if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, PX(6), y, pop.w - PX(12), PX(28), PX(6)); cairo_fill(cr); }
++        if (l->dev[i].is_default) {
++            set_rgb(cr, th.accent, 1.0);
++            cairo_arc(cr, PX(20), y + PX(14), PX(4.5), 0, 2 * M_PI);
++            cairo_fill(cr);
++        }
++        text_draw(cr, l->dev[i].name, PX(34), y + PX(14), pop.w - PX(48), PX(13), l->dev[i].is_default, th.fg,
++                  l->dev[i].is_default ? 1.0 : 0.85, 0);
++    }
++}
++
++static void volume_draw(cairo_t *cr)
++{
++    const VolInfo *v = vol_get();
++    VolLayout L = vol_layout();
++    glyph_speaker(cr, PX(14), PX(10), PX(28), th.fg, v->pct, v->muted);
++    char b[24];
++    snprintf(b, sizeof b, "%d%%", v->pct);
++    text_draw(cr, b, pop.w - PX(16), PX(24), 0, PX(14), true, th.fg, 1.0, 2);
++    text_draw(cr, T("Volume", "مستوى الصوت"), PX(52), PX(24), 0, PX(13), false, th.fg, 0.85, 0);
++    slider_draw(cr, PX(58), v->pct, v->muted);
++
++    if (L.out_title)
++        device_rows_draw(cr, audio_sinks(), L.out_title, L.out_y0, T("Output device", "مخرج الصوت"), false);
++
++    if (L.mic_y) {
++        const VolInfo *m = mic_get();
++        set_rgb(cr, th.dim, 0.4);
++        cairo_rectangle(cr, PX(10), L.mic_y - PX(4), pop.w - PX(20), 1);
++        cairo_fill(cr);
++        glyph_mic(cr, PX(14), L.mic_y + PX(10), PX(28), th.fg, m->muted);
++        snprintf(b, sizeof b, "%d%%", m->valid ? m->pct : 0);
++        text_draw(cr, b, pop.w - PX(16), L.mic_y + PX(24), 0, PX(14), true, th.fg, 1.0, 2);
++        text_draw(cr, T("Microphone", "الميكروفون"), PX(52), L.mic_y + PX(24), 0, PX(13), false, th.fg, 0.85, 0);
++        slider_draw(cr, L.mic_y + PX(58), m->valid ? m->pct : 0, m->muted);
++        if (L.in_title)
++            device_rows_draw(cr, audio_sources(), L.in_title, L.in_y0, T("Input device", "مدخل الصوت"), true);
++    }
++}
++
++static int slider_pct(int x)
+ {
+-    static int64_t last;
+     int x0 = vol_slider_x0(), x1 = vol_slider_x1();
+     int pct = (x - x0) * 100 / (x1 - x0);
+-    if (pct < 0) pct = 0;
+-    if (pct > 100) pct = 100;
++    return pct < 0 ? 0 : pct > 100 ? 100 : pct;
++}
++
++static void volume_drag(int x)
++{
++    static int64_t last;
++    int pct = slider_pct(x);
+     int64_t now = mono_ms();
+     if (now - last < 70 && pct != 0 && pct != 100) return;
+     last = now;
+-    vol_set(pct);
++    if (pop.drag_mic) mic_set(pct); else vol_set(pct);
+ }
+ 
++static void audio_changed_cb(void) { mark_dirty(); }
++
+ /* ---- notification centre ---- */
+ 
+ static int nc_row(void) { return PX(62); }
+@@ -1877,17 +1986,27 @@
+ 
+ static void volume_open(Panel *p, PRegion *r)
+ {
+-    int w = PX(270), h = PX(84);
++    int w = PX(300);
++    int h = vol_layout().height;
+     int x, y;
+     anchor_xy(p, r, w, h, &x, &y);
+     popup_open(PK_VOLUME, R_VOL, x, y, w, h);
+     vol_refresh();
++    audio_refresh(audio_changed_cb);
+ }
+ 
+ static void popup_draw(void)
+ {
+     if (pop.kind == PK_NONE || !pop.surf) return;
+     if (pop.kind == PK_NOTIFS) popup_resize(pop.w, nc_height());
++    if (pop.kind == PK_VOLUME) {
++        int nh = vol_layout().height;
++        if (nh != pop.h) {
++            if (cfg.position != 0) { pop.y -= nh - pop.h; if (pop.y < 0) pop.y = 0; }
++            XMoveWindow(dpy, pop.win, pop.x, pop.y);
++            popup_resize(pop.w, nh);
++        }
++    }
+     cairo_t *cr = cairo_create(pop.surf);
+     set_rgb(cr, th.bg, 1.0);
+     cairo_paint(cr);
+@@ -2251,6 +2370,7 @@
+         break;
+     }
+     case M_TRAY_EXPAND: stt.tray_expanded = !stt.tray_expanded; save_state(); mark_dirty(); break;
++    case M_KBD_SET: kbd_set(arg); break;
+     case M_LOGOUT:
+         if (cmd_exists(cfg.session_cmd)) spawn_shell(cfg.session_cmd);
+         else toast_message(T("Nema Session was not found", "لم يتم العثور على Nema Session"), cfg.session_cmd);
+@@ -2296,6 +2416,13 @@
+     menu_show(rx, ry);
+ }
+ 
++static void menu_for_kbd(int rx, int ry)
++{
++    menu_reset();
++    for (int i = 0; i < kbd_ngroups; i++) menu_add(kbd_name[i][0] ? kbd_name[i] : kbd_code[i], M_KBD_SET, i, i == kbd_group, false);
++    menu_show(rx, ry);
++}
++
+ static void menu_for_panel(int rx, int ry)
+ {
+     menu_reset();
+@@ -2382,6 +2509,9 @@
+         break;
+     case R_KBD:
+         if (b == 1) kbd_next();
++        else if (b == 3) menu_for_kbd(e->x_root, e->y_root);
++        else if (b == 4) kbd_prev();
++        else if (b == 5) kbd_next();
+         break;
+     case R_VOL:
+         if (b == 1) volume_open(p, r);
+@@ -2448,10 +2578,23 @@
+         }
+         break;
+     }
+-    case PK_VOLUME:
+-        if (y < PX(46)) { if (x < PX(50)) vol_toggle_mute(); }
+-        else if (e->button == 1) { pop.dragging = true; volume_drag(x); }
++    case PK_VOLUME: {
++        VolLayout L = vol_layout();
++        bool src;
++        int idx;
++        if (vol_row_at(&L, y, &src, &idx)) {
++            if (e->button == 1) { audio_set_default(src, idx); mark_dirty(); }
++        } else if (y < PX(46)) {
++            if (x < PX(50)) vol_toggle_mute();
++        } else if (y < PX(80)) {
++            if (e->button == 1) { pop.dragging = true; pop.drag_mic = false; volume_drag(x); }
++        } else if (L.mic_y && y >= L.mic_y && y < L.mic_y + PX(46)) {
++            if (x < PX(50)) mic_toggle_mute();
++        } else if (L.mic_y && y >= L.mic_y + PX(46) && y < L.mic_y + PX(80)) {
++            if (e->button == 1) { pop.dragging = true; pop.drag_mic = true; volume_drag(x); }
++        }
+         break;
++    }
+     case PK_NOTIFS: {
+         int bw = PX(86), bh = PX(26), by = (nc_head() - bh) / 2;
+         int cx = pop.w - PX(10) - bw, dx = cx - PX(8) - bw;
+@@ -2590,9 +2733,8 @@
+         if (pop.kind == PK_VOLUME && pop.dragging) {
+             pop.dragging = false;
+             if (ev->xbutton.window == pop.win) {
+-                int x0 = vol_slider_x0(), x1 = vol_slider_x1();
+-                int pct = (ev->xbutton.x - x0) * 100 / (x1 - x0);
+-                vol_set(pct < 0 ? 0 : pct > 100 ? 100 : pct);
++                int pct = slider_pct(ev->xbutton.x);
++                if (pop.drag_mic) mic_set(pct); else vol_set(pct);
+             }
+         }
+         break;
+@@ -2603,6 +2745,13 @@
+                 int i = menu_item_at(ev->xmotion.y);
+                 if (i != pop.hover) { pop.hover = i; mark_dirty(); }
+             } else if (pop.kind == PK_VOLUME && pop.dragging) volume_drag(ev->xmotion.x);
++            else if (pop.kind == PK_VOLUME) {
++                VolLayout L = vol_layout();
++                bool src;
++                int idx, hv = -1;
++                if (vol_row_at(&L, ev->xmotion.y, &src, &idx)) hv = (src ? 2000 : 1000) + idx;
++                if (hv != pop.hover) { pop.hover = hv; mark_dirty(); }
++            }
+             break;
+         }
+         Panel *p = panel_by_window(w);
+@@ -2793,7 +2942,14 @@
+         snprintf(reply, n, "ok version=%s windows=%d workspaces=%lu current=%lu notifications=%d dnd=%d tray=%d sni=%d dbus_notifications=%d dbus_sni=%d panels=%d scale=%.2f\n",
+                  NEMA_VERSION, nclients, ndesktops, cur_desktop + 1, nnotifs, stt.dnd, ntray, sni_count(),
+                  nbus_has_notifications(), nbus_has_sni(), npanels, g_scale);
+-    } else if (!strcmp(line, "quit")) { ev_quit = true; snprintf(reply, n, "ok\n"); }
++        size_t used = strlen(reply);
++        if (used < n)
++            snprintf(reply + used - 1, n - used + 1, " kbd=%s kbd_groups=%d kbd_index=%d volume=%d muted=%d\n",
++                     kbd_ngroups > 0 ? kbd_code[kbd_group & 3] : "-", kbd_ngroups, kbd_group, vol_get()->pct, vol_get()->muted);
++    } else if (!strcmp(line, "kbd-next")) { kbd_next(); snprintf(reply, n, "ok\n"); }
++    else if (!strcmp(line, "kbd-prev")) { kbd_prev(); snprintf(reply, n, "ok\n"); }
++    else if (!strcmp(line, "kbd-set")) { kbd_set(atoi(arg)); snprintf(reply, n, "ok\n"); }
++    else if (!strcmp(line, "quit")) { ev_quit = true; snprintf(reply, n, "ok\n"); }
+     else snprintf(reply, n, "error: unknown command (reload, toggle-start, dnd [on|off], notify S | B, clear, workspace N, status, quit)\n");
+ }
+ 
+diff -ruN a/nema-panel.desktop b/nema-panel.desktop
+--- a/nema-panel.desktop	1970-01-01 00:00:00.000000000 +0000
++++ b/nema-panel.desktop	2026-12-17 05:38:27.661672954 +0000
+@@ -0,0 +1,10 @@
++[Desktop Entry]
++Type=Application
++Name=Nema Panel
++Name[ar]=شريط Nema
++Comment=Taskbar, tray, notifications, volume and keyboard layout of Nema Desktop
++Exec=nema-panel
++TryExec=nema-panel
++OnlyShowIn=Nema;
++X-GNOME-Autostart-enabled=true
++NoDisplay=true
+diff -ruN a/nema.h b/nema.h
+--- a/nema.h	2026-12-17 05:38:27.654572124 +0000
++++ b/nema.h	2026-12-17 05:38:27.655695050 +0000
+@@ -110,6 +110,19 @@
+ void  vol_toggle_mute(void);
+ const VolInfo *vol_get(void);
+ 
++/* audio devices and microphone (PulseAudio/PipeWire through pactl; wpctl as a fallback) */
++#define MAX_AUDIO_DEV 12
++typedef struct { char id[128]; char name[64]; bool is_default; } AudioDev;
++typedef struct { int n; AudioDev dev[MAX_AUDIO_DEV]; } AudioList;
++void  audio_refresh(void (*changed)(void));       /* async: sinks, sources, microphone level */
++bool  audio_devices_supported(void);
++const AudioList *audio_sinks(void);
++const AudioList *audio_sources(void);
++void  audio_set_default(bool source, int idx);     /* also moves the playing streams */
++const VolInfo *mic_get(void);
++void  mic_set(int pct);
++void  mic_toggle_mute(void);
++
+ /* ------------------------------------------------------------ D-Bus */
+ typedef struct {
+     char service[96], path[128], id[64], title[80], icon_name[96], theme_path[160];
+diff -ruN a/sysinfo.c b/sysinfo.c
+--- a/sysinfo.c	2026-12-17 05:38:27.652474989 +0000
++++ b/sysinfo.c	2026-12-17 05:38:27.653544067 +0000
+@@ -252,3 +252,169 @@
+         schedule_refresh();
+     }
+ }
++
++/* ------------------------------------------------- audio devices and mic */
++
++static AudioList g_sinks, g_sources;
++static VolInfo   minfo;
++static void    (*audio_changed)(void);
++static bool      busy_sinks, busy_sources, busy_mic;
++
++bool audio_devices_supported(void) { detect_backend(); return cmd_exists("pactl") || cmd_exists("wpctl"); }
++const AudioList *audio_sinks(void)   { return &g_sinks; }
++const AudioList *audio_sources(void) { return &g_sources; }
++const VolInfo   *mic_get(void)       { return &minfo; }
++
++/* One line per device: "<*|-> TAB id TAB description" */
++static void parse_devices(const char *out, AudioList *dst)
++{
++    AudioList n;
++    memset(&n, 0, sizeof n);
++    const char *p = out;
++    while (*p && n.n < MAX_AUDIO_DEV) {
++        const char *eol = strchr(p, '\n');
++        size_t len = eol ? (size_t)(eol - p) : strlen(p);
++        char line[256];
++        if (len >= sizeof line) len = sizeof line - 1;
++        memcpy(line, p, len);
++        line[len] = 0;
++        p = eol ? eol + 1 : p + len;
++        char *t1 = strchr(line, '\t');
++        if (!t1 || (line[0] != '*' && line[0] != '-')) continue;
++        char *t2 = strchr(t1 + 1, '\t');
++        if (!t2) continue;
++        *t1 = 0; *t2 = 0;
++        AudioDev *d = &n.dev[n.n++];
++        d->is_default = line[0] == '*';
++        str_copy(d->id, sizeof d->id, t1 + 1);
++        str_copy(d->name, sizeof d->name, t2 + 1);
++        str_trim(d->name);
++    }
++    if (n.n != dst->n || memcmp(&n, dst, sizeof n) != 0) {
++        *dst = n;
++        if (audio_changed) audio_changed();
++    }
++}
++
++static void sinks_done(const char *out, void *ud)   { (void)ud; busy_sinks = false; parse_devices(out, &g_sinks); }
++static void sources_done(const char *out, void *ud) { (void)ud; busy_sources = false; parse_devices(out, &g_sources); }
++
++static void mic_done(const char *out, void *ud)
++{
++    (void)ud;
++    busy_mic = false;
++    VolInfo n = minfo;
++    n.valid = false;
++    /* "<pct> <muted yes|no>" is produced by the script below */
++    int pct;
++    char m[8] = "";
++    if (sscanf(out, "%d %7s", &pct, m) >= 1 && pct >= 0) {
++        n.pct = pct > 150 ? 150 : pct;
++        n.muted = !strcmp(m, "yes");
++        n.valid = true;
++    }
++    if (n.valid != minfo.valid || n.pct != minfo.pct || n.muted != minfo.muted) {
++        minfo = n;
++        if (audio_changed) audio_changed();
++    }
++}
++
++void audio_refresh(void (*changed)(void))
++{
++    detect_backend();
++    if (changed) audio_changed = changed;
++    if (cmd_exists("pactl")) {
++        if (!busy_sinks) {
++            char *a[] = { "sh", "-c",
++                "d=$(pactl get-default-sink 2>/dev/null); pactl list sinks 2>/dev/null | "
++                "awk -v d=\"$d\" '$1==\"Name:\"{n=$2} $1==\"Description:\"{sub(/^[ \\t]*Description:[ \\t]*/,\"\"); "
++                "printf \"%s\\t%s\\t%s\\n\", (n==d?\"*\":\"-\"), n, substr($0,1,60)}'", NULL };
++            busy_sinks = run_async(a, sinks_done, NULL);
++        }
++        if (!busy_sources) {
++            char *a[] = { "sh", "-c",
++                "d=$(pactl get-default-source 2>/dev/null); pactl list sources 2>/dev/null | "
++                "awk -v d=\"$d\" '$1==\"Name:\"{n=$2} $1==\"Description:\" && n !~ /\\.monitor$/{sub(/^[ \\t]*Description:[ \\t]*/,\"\"); "
++                "printf \"%s\\t%s\\t%s\\n\", (n==d?\"*\":\"-\"), n, substr($0,1,60)}'", NULL };
++            busy_sources = run_async(a, sources_done, NULL);
++        }
++        if (!busy_mic) {
++            char *a[] = { "sh", "-c",
++                "v=$(pactl get-source-volume @DEFAULT_SOURCE@ 2>/dev/null | grep -o '[0-9]*%' | head -n 1 | tr -d %); "
++                "m=$(pactl get-source-mute @DEFAULT_SOURCE@ 2>/dev/null | awk '{print $2}'); "
++                "[ -n \"$v\" ] && echo \"$v $m\"", NULL };
++            busy_mic = run_async(a, mic_done, NULL);
++        }
++    } else if (cmd_exists("wpctl")) {
++        /* wpctl status: "  *   51. Name   [vol: 0.40]" inside the "Sinks:" / "Sources:" blocks */
++        const char *tpl =
++            "wpctl status 2>/dev/null | awk -v want=%s '"
++            "/Sinks:/ {s=\"sink\"; next} /Sources:/ {s=\"source\"; next} /Sink endpoints:|Source endpoints:|Streams:|Filters:|Devices:/ {s=\"\"} "
++            "s==want && /[0-9]+\\./ {l=$0; d=(l ~ /\\*/)?\"*\":\"-\"; sub(/^[^0-9]*/,\"\",l); id=l; sub(/\\..*/,\"\",id); "
++            "sub(/^[0-9]+\\.[ ]*/,\"\",l); sub(/[ ]*\\[vol:.*$/,\"\",l); printf \"%%s\\t%%s\\t%%s\\n\", d, id, substr(l,1,60)}'";
++        char script[1024];
++        if (!busy_sinks) {
++            snprintf(script, sizeof script, tpl, "sink");
++            char *a[] = { "sh", "-c", script, NULL };
++            busy_sinks = run_async(a, sinks_done, NULL);
++        }
++        if (!busy_sources) {
++            snprintf(script, sizeof script, tpl, "source");
++            char *a[] = { "sh", "-c", script, NULL };
++            busy_sources = run_async(a, sources_done, NULL);
++        }
++        if (!busy_mic) {
++            char *a[] = { "sh", "-c",
++                "o=$(wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null); [ -n \"$o\" ] && "
++                "echo \"$o\" | awk '{printf \"%d %s\\n\", $2*100+0.5, ($3==\"[MUTED]\")?\"yes\":\"no\"}'", NULL };
++            busy_mic = run_async(a, mic_done, NULL);
++        }
++    }
++}
++
++static void delayed_audio_refresh(void *ud) { (void)ud; audio_refresh(NULL); }
++
++void audio_set_default(bool source, int idx)
++{
++    const AudioList *l = source ? &g_sources : &g_sinks;
++    if (idx < 0 || idx >= l->n) return;
++    const char *id = l->dev[idx].id;
++    bool ok = false;
++    if (cmd_exists("pactl")) {
++        const char *sink_script =
++            "pactl set-default-sink \"$1\" && for i in $(pactl list short sink-inputs | cut -f1); do pactl move-sink-input \"$i\" \"$1\"; done";
++        const char *src_script =
++            "pactl set-default-source \"$1\" && for i in $(pactl list short source-outputs | cut -f1); do pactl move-source-output \"$i\" \"$1\"; done";
++        char *a[] = { "sh", "-c", (char *)(source ? src_script : sink_script), "sh", (char *)id, NULL };
++        ok = run_async(a, NULL, NULL);
++    } else if (cmd_exists("wpctl")) {
++        char *a[] = { "wpctl", "set-default", (char *)id, NULL };
++        ok = run_async(a, NULL, NULL);
++    }
++    if (ok) {
++        for (int i = 0; i < ((AudioList *)l)->n; i++) ((AudioList *)l)->dev[i].is_default = i == idx;
++        if (audio_changed) audio_changed();
++        schedule_refresh();
++        timer_add(400, delayed_audio_refresh, NULL);
++    }
++}
++
++void mic_set(int pct)
++{
++    if (pct < 0) pct = 0;
++    if (pct > 100) pct = 100;
++    char v[16];
++    snprintf(v, sizeof v, "%d%%", pct);
++    bool ok = false;
++    if (cmd_exists("pactl")) { char *a[] = { "pactl", "set-source-volume", "@DEFAULT_SOURCE@", v, NULL }; ok = run_async(a, NULL, NULL); }
++    else if (cmd_exists("wpctl")) { char *a[] = { "wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SOURCE@", v, NULL }; ok = run_async(a, NULL, NULL); }
++    if (ok) { minfo.pct = pct; minfo.valid = true; if (audio_changed) audio_changed(); }
++}
++
++void mic_toggle_mute(void)
++{
++    bool ok = false;
++    if (cmd_exists("pactl")) { char *a[] = { "pactl", "set-source-mute", "@DEFAULT_SOURCE@", "toggle", NULL }; ok = run_async(a, NULL, NULL); }
++    else if (cmd_exists("wpctl")) { char *a[] = { "wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle", NULL }; ok = run_async(a, NULL, NULL); }
++    if (ok) { minfo.muted = !minfo.muted; if (audio_changed) audio_changed(); }
++}

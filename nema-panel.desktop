@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Nema Panel
+Name[ar]=شريط Nema
+Comment=Taskbar, tray, notifications, volume and keyboard layout of Nema Desktop
+Exec=nema-panel
+TryExec=nema-panel
+OnlyShowIn=Nema;
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

@@ -66,13 +66,6 @@ typedef struct {
     char     start_cmd[256];
     char     start_label[32];
     char     session_cmd[128];
-    char     lock_cmd[192], suspend_cmd[192], logout_cmd[192], restart_cmd[192], shutdown_cmd[192];
-    bool     confirm_power;       /* ask before logout / restart / shutdown */
-    bool     lock_on_suspend;     /* lock the screen before suspending */
-    bool     power_button;        /* show the power button on the panel */
-    char     kbd_layouts[96];     /* e.g. "us,ara" (empty = leave the system setting alone) */
-    char     kbd_options[96];     /* e.g. "grp:alt_shift_toggle" */
-    char     kbd_shortcut[32];    /* e.g. "super+space", "none" */
     bool     all_workspaces;
     int      max_button_width;    /* logical px */
     char     clock_format[48];
@@ -117,34 +110,18 @@ void  vol_set(int pct);
 void  vol_toggle_mute(void);
 const VolInfo *vol_get(void);
 
-/* ------------------------------------------------------------ audio */
-#define MAX_AUDIO_DEV 10
-typedef struct { char name[160], desc[96]; bool is_default; } AudioDev;
-typedef struct {
-    AudioDev sink[MAX_AUDIO_DEV], src[MAX_AUDIO_DEV];
-    int  nsink, nsrc;
-    bool can_switch;                 /* device switching available (needs pactl) */
-    bool mic_valid, mic_muted;
-    int  mic_pct;
-} AudioState;
-
-void  audio_init(void (*changed)(void));
-void  audio_refresh(void);           /* devices + microphone level, asynchronous */
-const AudioState *audio_get(void);
-void  audio_set_default_sink(int idx);
-void  audio_set_default_source(int idx);
+/* audio devices and microphone (PulseAudio/PipeWire through pactl; wpctl as a fallback) */
+#define MAX_AUDIO_DEV 12
+typedef struct { char id[128]; char name[64]; bool is_default; } AudioDev;
+typedef struct { int n; AudioDev dev[MAX_AUDIO_DEV]; } AudioList;
+void  audio_refresh(void (*changed)(void));       /* async: sinks, sources, microphone level */
+bool  audio_devices_supported(void);
+const AudioList *audio_sinks(void);
+const AudioList *audio_sources(void);
+void  audio_set_default(bool source, int idx);     /* also moves the playing streams */
+const VolInfo *mic_get(void);
 void  mic_set(int pct);
 void  mic_toggle_mute(void);
-
-/* ------------------------------------------------------------- power */
-typedef enum { PWR_LOCK, PWR_SUSPEND, PWR_LOGOUT, PWR_RESTART, PWR_SHUTDOWN, PWR__COUNT } PowerAction;
-const char *power_name(PowerAction a);                    /* "lock", "suspend", ... */
-bool power_parse(const char *s, PowerAction *out);
-/* The shell command that would run (empty string if nothing usable is installed). */
-bool power_command(const Config *c, PowerAction a, char *out, size_t n);
-/* Runs the action. Failures after the launch are reported through `done` (ok, message). */
-typedef void (*PowerDone)(PowerAction a, bool ok, const char *msg);
-bool power_do(const Config *c, PowerAction a, PowerDone done, char *err, size_t errn);
 
 /* ------------------------------------------------------------ D-Bus */
 typedef struct {

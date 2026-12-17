@@ -17,12 +17,17 @@
 ## الاختبار
 `tests/fakewm.c` يحاكي مدير نوافذ EWMH وأيقونة XEmbed، و`tests/click.c` يرسل نقرات اصطناعية (يعمل على Xvfb).
 
-## الصوت / اللغة / الباور
-- **الصوت** (أيقونة السماعة): نقرة = نافذة فيها مستوى الصوت، اختيار مخرج الصوت، مستوى الميكروفون وكتمه، واختيار مدخل الصوت. عجلة الماوس = مستوى الصوت، كليك يمين = كتم، كليك أوسط = كتم الميكروفون، ومفاتيح XF86Audio* تعمل. تبديل الأجهزة يحتاج `pactl` (PulseAudio أو pipewire-pulse).
-- **لغة لوحة المفاتيح** (مربع EN/AR): نقرة = التبديل للتالية، كليك يمين = قائمة اللغات، العجلة = تبديل. الاختصار الافتراضي `Super+Space` (`kbd_shortcut`)، و`Alt+Shift` عبر XKB لو ضبطت `kbd_layouts` و`kbd_options`.
-- **زر الباور** (⏻ أقصى اليمين): Lock / Suspend / Log out / Restart / Shut down. أوامر `ctl`: `nema-panel ctl power lock|suspend|logout|restart|shutdown`.
-  - Lock يشغّل locker حقيقي (nema-lock, xsecurelock, i3lock, slock ...) — ثبّت واحداً منها (مثلاً `pacman -S i3lock`) أو حدد `lock_command`.
-  - Suspend يقفل الشاشة أولاً ثم `systemctl suspend`؛ وبعد الاستيقاظ تعيد اللوحة تحميل حالتها (صوت، لغة، نوافذ، اختصارات).
-  - Logout يستخدم `nema-session --logout` ثم `loginctl terminate-session`.
-  - Restart/Shutdown عبر `systemctl reboot|poweroff` (يتطلب polkit للجلسة المحلية النشطة، وهو الوضع الافتراضي).
-  - أي فشل يظهر كإشعار بدل أن يُبتلع.
+## Sound devices, microphone and keyboard layout
+
+- **Volume popup** (click the speaker): output volume, the list of **output devices**,
+  the **microphone** level and mute, and the list of **input devices**. Choosing a
+  device makes it the default and moves the streams that are playing. It uses
+  `pactl` (PulseAudio or PipeWire with pipewire-pulse); with only `wpctl` the
+  devices come from `wpctl status`. Without either, only the volume is shown.
+- **Keyboard layout**: the indicator shows the current layout (EN, AR...). Left click or
+  mouse wheel switch, right click opens the list of layouts. It follows any change,
+  including the XKB shortcut (for example Alt+Shift) and `nema-panel ctl kbd-next`,
+  `kbd-prev`, `kbd-set N`.
+- `nema-panel ctl status` also prints `kbd=`, `kbd_index=`, `volume=` and `muted=`.
+- `make install` also installs `/etc/xdg/autostart/nema-panel.desktop`, so that the panel
+  starts by itself at login in sessions that honour XDG autostart (Nema Desktop does).

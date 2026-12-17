@@ -16,7 +16,8 @@ LIBS    += $(shell pkg-config --libs pangocairo)
 endif
 
 PREFIX  ?= /usr/local
-OBJS    := main.o util.o config.o icons.o sysinfo.o dbus.o audio.o power.o
+SYSCONFDIR ?= /etc
+OBJS    := main.o util.o config.o icons.o sysinfo.o dbus.o
 
 nema-panel: $(OBJS)
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
@@ -27,6 +28,8 @@ nema-panel: $(OBJS)
 install: nema-panel
 	install -Dm755 nema-panel $(DESTDIR)$(PREFIX)/bin/nema-panel
 	install -Dm644 panel.conf.example $(DESTDIR)$(PREFIX)/share/nema/panel.conf.example
+	# Started automatically at login by sessions that honour XDG autostart (Nema Desktop does)
+	install -Dm644 nema-panel.desktop $(DESTDIR)$(SYSCONFDIR)/xdg/autostart/nema-panel.desktop
 
 clean:
 	rm -f $(OBJS) nema-panel
