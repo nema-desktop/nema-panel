@@ -80,10 +80,6 @@ typedef struct {
     bool     enable_xembed;
     Pinned   pinned[MAX_PINNED];
     int      npinned;
-    /* used by config.c */
-    char     lock_cmd[256], suspend_cmd[256], logout_cmd[256], restart_cmd[256], shutdown_cmd[256];
-    bool     confirm_power, lock_on_suspend, power_button;
-    char     kbd_layouts[128], kbd_options[128], kbd_shortcut[64];
 } Config;
 
 typedef struct { bool dnd; bool tray_expanded; } State;

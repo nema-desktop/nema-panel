@@ -1,6 +1,6 @@
 diff -ruN a/Makefile b/Makefile
---- a/Makefile	2026-12-17 05:38:27.656841576 +0000
-+++ b/Makefile	2026-12-17 05:38:27.658120560 +0000
+--- a/Makefile	2026-12-18 00:09:07.912507247 +0000
++++ b/Makefile	2026-12-18 00:09:07.913406636 +0000
 @@ -16,6 +16,7 @@
  endif
  
@@ -19,9 +19,9 @@ diff -ruN a/Makefile b/Makefile
  clean:
  	rm -f $(OBJS) nema-panel
 diff -ruN a/README.md b/README.md
---- a/README.md	2026-12-17 05:38:27.659268579 +0000
-+++ b/README.md	2026-12-17 05:38:27.660598836 +0000
-@@ -16,3 +16,18 @@
+--- a/README.md	2026-12-18 00:09:07.915370271 +0000
++++ b/README.md	2026-12-18 00:09:07.916308824 +0000
+@@ -16,3 +16,20 @@
  
  ## الاختبار
  `tests/fakewm.c` يحاكي مدير نوافذ EWMH وأيقونة XEmbed، و`tests/click.c` يرسل نقرات اصطناعية (يعمل على Xvfb).
@@ -38,11 +38,13 @@ diff -ruN a/README.md b/README.md
 +  including the XKB shortcut (for example Alt+Shift) and `nema-panel ctl kbd-next`,
 +  `kbd-prev`, `kbd-set N`.
 +- `nema-panel ctl status` also prints `kbd=`, `kbd_index=`, `volume=` and `muted=`.
-+- `make install` also installs `/etc/xdg/autostart/nema-panel.desktop`, so that the panel
-+  starts by itself at login in sessions that honour XDG autostart (Nema Desktop does).
++- `make install` also installs `/etc/xdg/autostart/nema-panel.desktop`: the panel is a component
++  of the Nema session, so it starts by itself at login. It declares `X-Nema-Provides=taskbar;tray;
++  notifications;volume`, which makes the session switch off IceWM's taskbar and skip the fallback
++  notification daemon and volume icon.
 diff -ruN a/main.c b/main.c
---- a/main.c	2026-12-17 05:38:27.650110321 +0000
-+++ b/main.c	2026-12-17 05:38:27.651292726 +0000
+--- a/main.c	2026-12-18 00:09:07.903019947 +0000
++++ b/main.c	2026-12-18 00:09:07.904388394 +0000
 @@ -716,6 +716,7 @@
  
  static int  kbd_ngroups, kbd_group;
@@ -388,8 +390,8 @@ diff -ruN a/main.c b/main.c
  
 diff -ruN a/nema-panel.desktop b/nema-panel.desktop
 --- a/nema-panel.desktop	1970-01-01 00:00:00.000000000 +0000
-+++ b/nema-panel.desktop	2026-12-17 05:38:27.661672954 +0000
-@@ -0,0 +1,10 @@
++++ b/nema-panel.desktop	2026-12-18 00:10:25.022957980 +0000
+@@ -0,0 +1,12 @@
 +[Desktop Entry]
 +Type=Application
 +Name=Nema Panel
@@ -398,11 +400,13 @@ diff -ruN a/nema-panel.desktop b/nema-panel.desktop
 +Exec=nema-panel
 +TryExec=nema-panel
 +OnlyShowIn=Nema;
-+X-GNOME-Autostart-enabled=true
 +NoDisplay=true
++X-Nema-Provides=taskbar;tray;notifications;volume
++X-Nema-Priority=100
++X-Nema-Phase=1
 diff -ruN a/nema.h b/nema.h
---- a/nema.h	2026-12-17 05:38:27.654572124 +0000
-+++ b/nema.h	2026-12-17 05:38:27.655695050 +0000
+--- a/nema.h	2026-12-18 00:09:07.909477590 +0000
++++ b/nema.h	2026-12-18 00:09:07.910568867 +0000
 @@ -110,6 +110,19 @@
  void  vol_toggle_mute(void);
  const VolInfo *vol_get(void);
@@ -424,8 +428,8 @@ diff -ruN a/nema.h b/nema.h
  typedef struct {
      char service[96], path[128], id[64], title[80], icon_name[96], theme_path[160];
 diff -ruN a/sysinfo.c b/sysinfo.c
---- a/sysinfo.c	2026-12-17 05:38:27.652474989 +0000
-+++ b/sysinfo.c	2026-12-17 05:38:27.653544067 +0000
+--- a/sysinfo.c	2026-12-18 00:09:07.906556531 +0000
++++ b/sysinfo.c	2026-12-18 00:09:07.907558062 +0000
 @@ -252,3 +252,169 @@
          schedule_refresh();
      }

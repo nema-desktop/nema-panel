@@ -29,5 +29,7 @@
   including the XKB shortcut (for example Alt+Shift) and `nema-panel ctl kbd-next`,
   `kbd-prev`, `kbd-set N`.
 - `nema-panel ctl status` also prints `kbd=`, `kbd_index=`, `volume=` and `muted=`.
-- `make install` also installs `/etc/xdg/autostart/nema-panel.desktop`, so that the panel
-  starts by itself at login in sessions that honour XDG autostart (Nema Desktop does).
+- `make install` also installs `/etc/xdg/autostart/nema-panel.desktop`: the panel is a component
+  of the Nema session, so it starts by itself at login. It declares `X-Nema-Provides=taskbar;tray;
+  notifications;volume`, which makes the session switch off IceWM's taskbar and skip the fallback
+  notification daemon and volume icon.
