@@ -41,3 +41,17 @@
 - **Layout indicator** is always visible. Click switches (or opens the menu when there is only one layout); right click
   opens the menu: switch, **Add** a language, **Remove** one. The list is saved as `kbd_layouts` in panel.conf and
   re-applied at every start. No helper package is needed.
+
+## Every keyboard language, and keyboard settings (1.0.2)
+- **All languages**: the layout list is read from the XKB rules file of the system (`/usr/share/X11/xkb/rules/evdev.lst`,
+  package `xkeyboard-config`): about 100 languages and 490 variants (e.g. `ara(azerty)`, `jp(kana)`, `in(hin-wx)`), not a fixed table.
+  Click the layout indicator: left click switches, **right click → "Add or remove languages…"** opens a window with a search box
+  (English names, codes, and Arabic names for the common languages). Click a language to add it, click it again (or the ×) to remove it,
+  ▲ moves it up. XKB itself allows at most **4 active layouts**; any language in the list can be one of them.
+- **Settings tab** (right click → "Keyboard settings…"): switch shortcut (Alt+Shift, Ctrl+Shift, Win+Space, Caps Lock, ...),
+  Caps Lock behaviour (Esc, Ctrl, Backspace, ...), key repeat delay and speed, and the panel's own shortcut (`kbd_shortcut`, default Super+Space).
+  Left click on a row = next value, right click = previous. Everything is saved to `panel.conf` and re-applied at each start.
+- `kbd_shortcut` (default `super+space`) is now really implemented; before, the setting was read but nothing used it.
+- `nema-panel ctl kbd-search TEXT | kbd-add CODE[(VARIANT)] | kbd-remove N | kbd-option switch|caps VALUE | kbd-repeat DELAY RATE | kbd-ui [settings]`.
+- Fixed: a long stray diagonal line from the Nema button to the power button (a Cairo path left over from the last text was connected to the power icon).
+- Needs `setxkbmap` (`xorg-setxkbmap`) and `xkeyboard-config`.

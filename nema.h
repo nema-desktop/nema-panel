@@ -79,6 +79,10 @@ typedef struct {
     char     kbd_layouts[128];
     char     kbd_options[128];
     char     kbd_shortcut[64];
+    char     kbd_switch[48];      /* XKB group-switch option, e.g. grp:alt_shift_toggle; "none" = no XKB switch; "" = leave as is */
+    char     kbd_caps[48];        /* Caps Lock behaviour option, e.g. caps:escape or ctrl:nocaps; "" = leave as is */
+    int      kbd_repeat_delay;    /* ms before a held key repeats; 0 = leave as is */
+    int      kbd_repeat_rate;     /* repeats per second; 0 = leave as is */
 
     bool     all_workspaces;
     int      max_button_width;    /* logical px */
@@ -104,6 +108,18 @@ bool        config_update(const char *key, const char *const *vals, int n);
 const char *config_file(void);
 bool        state_load(State *s);
 bool        state_save(const State *s);
+
+/* --------------------------------------------- keyboard layout database */
+typedef struct { char code[24]; char variant[32]; char name[96]; } KbdEntry;   /* variant "" = the base layout */
+typedef struct { char id[48]; char desc[112]; } KbdOption;
+bool            kbddb_load(void);                       /* reads the XKB rules list once; false when none found */
+void            kbddb_parse(const char *text);          /* exposed for tests */
+int             kbddb_count(void);
+const KbdEntry *kbddb_at(int i);
+const char     *kbddb_name(const char *code, const char *variant);   /* English name or NULL */
+const char     *kbddb_name_ar(const char *code);                      /* Arabic name of a common language or NULL */
+const char     *kbddb_option(const char *id);                         /* description of an XKB option or NULL */
+int             kbddb_search(const char *query, int *out, int max);   /* matches English or Arabic names and codes */
 
 /* ------------------------------------------------------------ power */
 typedef enum { PWR_LOCK, PWR_SUSPEND, PWR_LOGOUT, PWR_RESTART, PWR_SHUTDOWN, PWR__COUNT } PowerAction;

@@ -23,6 +23,8 @@ license=('custom')
 depends=(
   'cairo'
   'libx11'
+  'xorg-setxkbmap'
+  'xkeyboard-config'
 )
 
 makedepends=(
@@ -38,7 +40,6 @@ optdepends=(
   'libpulse: volume indicator (pactl)'
   'alsa-utils: volume indicator (amixer)'
   'i3lock: screen locking (or xsecurelock / slock)'
-  'xorg-setxkbmap: keyboard layouts from panel.conf (kbd_layouts)'
   'systemd: suspend / restart / shutdown via logind'
   'icewm: recommended window manager'
 )

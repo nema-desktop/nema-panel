@@ -48,4 +48,9 @@ lock_on_suspend = true          # قفل الشاشة قبل التعليق
 # ---- لغة لوحة المفاتيح ----
 # kbd_layouts   = us,ara         # اتركه فارغاً لاستخدام إعداد النظام كما هو
 # kbd_options   = grp:alt_shift_toggle
+# كل لغات XKB متاحة من قائمة اللغات في اللوحة (زر اللغة ← كليك يمين ← إضافة أو حذف لغات). الشكل: us,ara(azerty),fr (4 لغات كحد أقصى في XKB)
+# kbd_switch    = grp:ctrl_shift_toggle   # اختصار XKB لتبديل اللغة (none = بدون) ؛ يُضبط أيضاً من الإعدادات
+# kbd_caps      = caps:escape             # سلوك Caps Lock: default | caps:escape | caps:swapescape | ctrl:nocaps | caps:backspace | caps:super | caps:none
+# kbd_repeat_delay = 250                  # تأخير تكرار الحرف بالمللي ثانية
+# kbd_repeat_rate  = 40                   # عدد مرات التكرار في الثانية
 kbd_shortcut    = super+space   # اختصار تبديل اللغة تحت إدارة اللوحة (none لتعطيله) ؛ Alt+Shift يتولاه XKB عبر kbd_options

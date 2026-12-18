@@ -163,6 +163,10 @@ int config_load(Config *c)
         else if (!strcmp(key, "kbd_layouts")) str_copy(c->kbd_layouts, sizeof c->kbd_layouts, val);
         else if (!strcmp(key, "kbd_options")) str_copy(c->kbd_options, sizeof c->kbd_options, val);
         else if (!strcmp(key, "kbd_shortcut")) str_copy(c->kbd_shortcut, sizeof c->kbd_shortcut, val);
+        else if (!strcmp(key, "kbd_switch")) str_copy(c->kbd_switch, sizeof c->kbd_switch, val);
+        else if (!strcmp(key, "kbd_caps")) str_copy(c->kbd_caps, sizeof c->kbd_caps, val);
+        else if (!strcmp(key, "kbd_repeat_delay")) ok = parse_int(val, 0, 2000, &c->kbd_repeat_delay);
+        else if (!strcmp(key, "kbd_repeat_rate")) ok = parse_int(val, 0, 100, &c->kbd_repeat_rate);
         else if (!strcmp(key, "all_workspaces")) ok = parse_bool(val, &c->all_workspaces);
         else if (!strcmp(key, "max_button_width")) ok = parse_int(val, 60, 600, &c->max_button_width);
         else if (!strcmp(key, "clock_format")) str_copy(c->clock_format, sizeof c->clock_format, val);

@@ -281,6 +281,7 @@ static void text_draw(cairo_t *cr, const char *s, double x, double cy, double ma
     set_rgb(cr, col, alpha);
     cairo_move_to(cr, x0, cy - h / 2.0);
     pango_cairo_show_layout(cr, l);
+    cairo_new_path(cr);          /* move_to above leaves a current point; a later arc/line_to would draw a stray line from it */
     cairo_restore(cr);
     g_object_unref(l);
 }
@@ -330,6 +331,7 @@ static void text_draw(cairo_t *cr, const char *s, double x, double cy, double ma
     set_rgb(cr, col, alpha);
     cairo_move_to(cr, x0, cy + (fe.ascent - fe.descent) / 2.0);
     cairo_show_text(cr, buf);
+    cairo_new_path(cr);
     cairo_restore(cr);
 }
 #endif
@@ -444,6 +446,7 @@ static void glyph_power(cairo_t *cr, double x, double y, double s, uint32_t col)
     set_rgb(cr, col, 1.0);
     cairo_set_line_width(cr, 0.10);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_new_path(cr);
     cairo_arc(cr, 0.5, 0.54, 0.30, -M_PI / 2 + 0.65, -M_PI / 2 + 2 * M_PI - 0.65);
     cairo_stroke(cr);
     cairo_move_to(cr, 0.5, 0.14);
@@ -807,41 +810,45 @@ static const char *T(const char *en, const char *ar);
 static void toast_message(const char *summary, const char *body);
 
 #define KBD_MAX 4
-typedef struct { int n; char lay[KBD_MAX][24]; char var[KBD_MAX][24]; } KbdSet;
+typedef struct { int n; char lay[KBD_MAX][32]; char var[KBD_MAX][32]; } KbdSet;
 
 static char kbd_layout[160], kbd_variant[160], kbd_opts[320];   /* from "setxkbmap -query" */
 static bool kbd_known;
 
-static const struct { const char *code, *en, *ar; } kbd_presets[] = {
-    { "us", "English (US)", "الإنجليزية (US)" }, { "ara", "Arabic", "العربية" },
-    { "fr", "French", "الفرنسية" },   { "de", "German", "الألمانية" },
-    { "es", "Spanish", "الإسبانية" }, { "ru", "Russian", "الروسية" },
-    { "tr", "Turkish", "التركية" },   { "ir", "Persian", "الفارسية" },
-    { "it", "Italian", "الإيطالية" }, { "pt", "Portuguese", "البرتغالية" },
-    { "il", "Hebrew", "العبرية" },    { "gr", "Greek", "اليونانية" },
-    { "ua", "Ukrainian", "الأوكرانية" }, { "pl", "Polish", "البولندية" },
-    { "pk", "Urdu", "الأردية" },      { "in", "Hindi", "الهندية" },
-};
-#define KBD_NPRESETS ((int)(sizeof kbd_presets / sizeof *kbd_presets))
-
+/* A layout list is "us,ara(azerty)": a code, optionally followed by its variant in brackets. */
 static void kbd_split(const char *layouts, const char *variants, KbdSet *k)
 {
     memset(k, 0, sizeof *k);
-    char l[160];
+    char l[200];
     str_copy(l, sizeof l, layouts ? layouts : "");
+    bool inl[KBD_MAX] = { false };
     char *sp = NULL;
     for (char *t = strtok_r(l, ",", &sp); t && k->n < KBD_MAX; t = strtok_r(NULL, ",", &sp)) {
         str_trim(t);
-        if (*t) str_copy(k->lay[k->n++], sizeof k->lay[0], t);
+        if (!*t) continue;
+        char *par = strchr(t, '(');
+        if (par) {
+            *par++ = 0;
+            char *e = strchr(par, ')');
+            if (e) *e = 0;
+            str_trim(par);
+            str_copy(k->var[k->n], sizeof k->var[0], par);
+            inl[k->n] = true;
+            str_trim(t);
+        }
+        str_copy(k->lay[k->n], sizeof k->lay[0], t);
+        k->n++;
     }
     const char *v = variants ? variants : "";
     for (int i = 0; i < KBD_MAX; i++) {                 /* positional: empty entries are allowed */
         const char *c = strchr(v, ',');
         size_t len = c ? (size_t)(c - v) : strlen(v);
-        if (len >= sizeof k->var[0]) len = sizeof k->var[0] - 1;
-        memcpy(k->var[i], v, len);
-        k->var[i][len] = 0;
-        str_trim(k->var[i]);
+        char tmp[sizeof k->var[0]];
+        if (len >= sizeof tmp) len = sizeof tmp - 1;
+        memcpy(tmp, v, len);
+        tmp[len] = 0;
+        str_trim(tmp);
+        if (i < k->n && !inl[i]) str_copy(k->var[i], sizeof k->var[0], tmp);
         if (!c) break;
         v = c + 1;
     }
@@ -860,11 +867,25 @@ static void kbd_join(const KbdSet *k, char *lay, size_t ln, char *var, size_t vn
     if (!anyvar) var[0] = 0;
 }
 
-static const char *kbd_label(const char *code)
+/* the form kept in panel.conf: us,ara(azerty) */
+static void kbd_join_conf(const KbdSet *k, char *out, size_t n)
 {
-    for (int i = 0; i < KBD_NPRESETS; i++)
-        if (!strcmp(code, kbd_presets[i].code)) return T(kbd_presets[i].en, kbd_presets[i].ar);
-    return code;
+    out[0] = 0;
+    for (int i = 0; i < k->n; i++) {
+        size_t l = strlen(out);
+        if (k->var[i][0]) snprintf(out + l, n - l, "%s%s(%s)", i ? "," : "", k->lay[i], k->var[i]);
+        else snprintf(out + l, n - l, "%s%s", i ? "," : "", k->lay[i]);
+    }
+}
+
+/* Name of a layout (and variant) for menus and lists; Arabic names when the UI is Arabic. */
+static void kbd_label(const char *code, const char *var, char *out, size_t n)
+{
+    const char *nm = kbddb_name(code, var);
+    const char *ar = var[0] ? NULL : kbddb_name_ar(code);
+    if (nm) snprintf(out, n, "%s", T(nm, ar ? ar : nm));
+    else if (var[0]) snprintf(out, n, "%s (%s)", code, var);
+    else snprintf(out, n, "%s", code);
 }
 
 static void kbd_parse_query(const char *out)
@@ -889,6 +910,7 @@ static void kbd_parse_query(const char *out)
         str_copy(kbd_opts, sizeof kbd_opts, opt);
         kbd_known = true;
     }
+    mark_dirty();
 }
 
 static void kbd_query_async(RunCb cb)
@@ -899,8 +921,77 @@ static void kbd_query_async(RunCb cb)
 
 static void kbd_refresh_cb(const char *out, void *ud) { (void)ud; kbd_parse_query(out); }
 
-/* setxkbmap -layout L [-variant V] -option "" -option O...  Existing options are kept; when more
- * than one layout results and no group toggle is set, kbd_options (Alt+Shift) is added. */
+/* ---- XKB options the panel manages: the group switch (grp:*) and the Caps Lock behaviour ---- */
+static bool opt_is_switch(const char *t) { return !strncmp(t, "grp:", 4); }
+static bool opt_is_caps(const char *t)
+{
+    return !strncmp(t, "caps:", 5) || !strncmp(t, "ctrl:nocaps", 11) || !strncmp(t, "ctrl:swapcaps", 13);
+}
+
+static void opt_append(char *out, size_t n, const char *t)
+{
+    size_t l = strlen(out);
+    snprintf(out + l, n - l, "%s%s", l ? "," : "", t);
+}
+
+/* The full option list to give setxkbmap: what X has now, with the managed ones replaced by panel.conf.
+ * When several layouts exist and nothing switches between them, kbd_options (Alt+Shift) is the fallback. */
+static void kbd_build_opts(const KbdSet *k, char *out, size_t n)
+{
+    char cur[320];
+    str_copy(cur, sizeof cur, kbd_opts);
+    out[0] = 0;
+    bool havegrp = false;
+    char *sp = NULL;
+    for (char *t = strtok_r(cur, ",", &sp); t; t = strtok_r(NULL, ",", &sp)) {
+        str_trim(t);
+        if (!*t) continue;
+        if (cfg.kbd_switch[0] && opt_is_switch(t)) continue;
+        if (cfg.kbd_caps[0] && opt_is_caps(t)) continue;
+        if (opt_is_switch(t)) havegrp = true;
+        opt_append(out, n, t);
+    }
+    if (cfg.kbd_switch[0]) {
+        havegrp = true;                                   /* "none" is a choice too: no fallback then */
+        if (strcmp(cfg.kbd_switch, "none")) opt_append(out, n, cfg.kbd_switch);
+    }
+    if (cfg.kbd_caps[0] && strcmp(cfg.kbd_caps, "default")) opt_append(out, n, cfg.kbd_caps);
+    if (k->n > 1 && !havegrp && cfg.kbd_options[0]) opt_append(out, n, cfg.kbd_options);
+}
+
+static bool opts_same(const char *a, const char *b)
+{
+    char x[320], y[320];
+    str_copy(x, sizeof x, a);
+    str_copy(y, sizeof y, b);
+    int na = 0, nb = 0;
+    char *sp = NULL;
+    for (char *t = strtok_r(y, ",", &sp); t; t = strtok_r(NULL, ",", &sp)) nb++;
+    str_copy(y, sizeof y, b);
+    for (char *t = strtok_r(x, ",", &sp); t; t = strtok_r(NULL, ",", &sp)) {
+        na++;
+        char *sp2 = NULL, yy[320];
+        bool found = false;
+        str_copy(yy, sizeof yy, y);
+        for (char *u = strtok_r(yy, ",", &sp2); u; u = strtok_r(NULL, ",", &sp2)) if (!strcmp(t, u)) found = true;
+        if (!found) return false;
+    }
+    return na == nb;
+}
+
+/* Key repeat: XKB keeps one delay and one interval for the whole keyboard. */
+static void kbd_apply_repeat(void)
+{
+    if (xkb_event < 0 || (!cfg.kbd_repeat_delay && !cfg.kbd_repeat_rate)) return;
+    unsigned d = 500, i = 33;
+    XkbGetAutoRepeatRate(dpy, XkbUseCoreKbd, &d, &i);
+    if (cfg.kbd_repeat_delay) d = (unsigned)cfg.kbd_repeat_delay;
+    if (cfg.kbd_repeat_rate) i = (unsigned)(1000 / cfg.kbd_repeat_rate);
+    XkbSetAutoRepeatRate(dpy, XkbUseCoreKbd, d, i);
+    XFlush(dpy);
+}
+
+/* setxkbmap -layout L [-variant V] -option "" -option O...   (the option list comes from kbd_build_opts) */
 static bool kbd_apply_set(const KbdSet *k, bool persist);
 
 static void kbd_apply_done(const char *out, void *ud)
@@ -912,31 +1003,28 @@ static void kbd_apply_done(const char *out, void *ud)
         toast_message(T("Could not change the keyboard layout", "تعذر تغيير لغة لوحة المفاتيح"), msg ? msg + 1 : out);
         return;
     }
+    kbd_apply_repeat();                                   /* a new keymap can reset the repeat rate */
     kbd_query_async(kbd_refresh_cb);
 }
 
-static char kbd_persist_buf[160];
+static char kbd_persist_buf[200];
 static void kbd_apply_done_persist(const char *out, void *ud)
 {
     kbd_apply_done(out, ud);
     if (!strncmp(out, "rc=0", 4)) {
         const char *v[1] = { kbd_persist_buf };
         if (!config_update("kbd_layouts", v, 1)) LOGW("keyboard: could not save kbd_layouts");
+        str_copy(cfg.kbd_layouts, sizeof cfg.kbd_layouts, kbd_persist_buf);
     }
 }
 
 static bool kbd_apply_set(const KbdSet *k, bool persist)
 {
     if (k->n < 1) return false;
-    char lay[160], var[160];
+    char lay[200], var[200], optbuf[320];
     kbd_join(k, lay, sizeof lay, var, sizeof var);
+    kbd_build_opts(k, optbuf, sizeof optbuf);
 
-    char optbuf[320];
-    str_copy(optbuf, sizeof optbuf, kbd_opts);
-    if (k->n > 1 && !strstr(optbuf, "grp:") && cfg.kbd_options[0]) {
-        size_t l = strlen(optbuf);
-        snprintf(optbuf + l, sizeof optbuf - l, "%s%s", l ? "," : "", cfg.kbd_options);
-    }
     char *argv[40];
     int a = 0;
     argv[a++] = "sh";
@@ -959,29 +1047,36 @@ static bool kbd_apply_set(const KbdSet *k, bool persist)
     argv[a] = NULL;
     LOGI("keyboard: applying layouts %s%s%s", lay, var[0] ? " variants " : "", var);
     if (persist) {
-        str_copy(kbd_persist_buf, sizeof kbd_persist_buf, lay);
+        kbd_join_conf(k, kbd_persist_buf, sizeof kbd_persist_buf);
         return run_async(argv, kbd_apply_done_persist, kbd_persist_buf);
     }
     return run_async(argv, kbd_apply_done, NULL);
 }
 
-static void kbd_add(int preset)
+static void kbd_current(KbdSet *k) { kbd_split(kbd_layout, kbd_variant, k); }
+
+static bool kbd_add_entry(const char *code, const char *var)
 {
-    if (preset < 0 || preset >= KBD_NPRESETS || !kbd_known) return;
+    if (!kbd_known || !code || !*code) return false;
+    if (!var) var = "";
     KbdSet k;
-    kbd_split(kbd_layout, kbd_variant, &k);
-    if (k.n >= KBD_MAX) return;
-    for (int i = 0; i < k.n; i++) if (!strcmp(k.lay[i], kbd_presets[preset].code)) return;
-    str_copy(k.lay[k.n], sizeof k.lay[0], kbd_presets[preset].code);
-    k.var[k.n][0] = 0;
+    kbd_current(&k);
+    for (int i = 0; i < k.n; i++) if (!strcmp(k.lay[i], code) && !strcmp(k.var[i], var)) return false;
+    if (k.n >= KBD_MAX) {
+        toast_message(T("Keyboard layouts", "لغات لوحة المفاتيح"),
+                      T("At most 4 layouts can be active at once. Remove one first.", "الحد الأقصى 4 لغات في نفس الوقت. احذف واحدة أولاً."));
+        return false;
+    }
+    str_copy(k.lay[k.n], sizeof k.lay[0], code);
+    str_copy(k.var[k.n], sizeof k.var[0], var);
     k.n++;
-    kbd_apply_set(&k, true);
+    return kbd_apply_set(&k, true);
 }
 
 static void kbd_remove(int idx)
 {
     KbdSet k;
-    kbd_split(kbd_layout, kbd_variant, &k);
+    kbd_current(&k);
     if (!kbd_known || k.n < 2 || idx < 0 || idx >= k.n) return;
     for (int i = idx; i < k.n - 1; i++) {
         memcpy(k.lay[i], k.lay[i + 1], sizeof k.lay[0]);
@@ -991,18 +1086,59 @@ static void kbd_remove(int idx)
     kbd_apply_set(&k, true);
 }
 
-/* panel.conf: kbd_layouts = us,ara  is applied at start and on reload, when it differs from X */
+static void kbd_move_up(int idx)
+{
+    KbdSet k;
+    kbd_current(&k);
+    if (!kbd_known || idx < 1 || idx >= k.n) return;
+    char t[sizeof k.lay[0]];
+    memcpy(t, k.lay[idx], sizeof t); memcpy(k.lay[idx], k.lay[idx - 1], sizeof t); memcpy(k.lay[idx - 1], t, sizeof t);
+    memcpy(t, k.var[idx], sizeof t); memcpy(k.var[idx], k.var[idx - 1], sizeof t); memcpy(k.var[idx - 1], t, sizeof t);
+    kbd_apply_set(&k, true);
+}
+
+/* A managed setting changed: keep it in panel.conf and apply it now. */
+static void kbd_set_option(const char *key, const char *val)
+{
+    if (!strcmp(key, "kbd_switch")) str_copy(cfg.kbd_switch, sizeof cfg.kbd_switch, val);
+    else if (!strcmp(key, "kbd_caps")) str_copy(cfg.kbd_caps, sizeof cfg.kbd_caps, val);
+    const char *v[1] = { val };
+    if (!config_update(key, v, 1)) LOGW("keyboard: could not save %s", key);
+    KbdSet k;
+    kbd_current(&k);
+    if (kbd_known && k.n > 0) kbd_apply_set(&k, false);
+}
+
+static void kbd_set_repeat(int delay, int rate)
+{
+    if (delay >= 0) cfg.kbd_repeat_delay = delay;
+    if (rate >= 0) cfg.kbd_repeat_rate = rate;
+    char a[16], b[16];
+    snprintf(a, sizeof a, "%d", cfg.kbd_repeat_delay);
+    snprintf(b, sizeof b, "%d", cfg.kbd_repeat_rate);
+    const char *va[1] = { a }, *vb[1] = { b };
+    config_update("kbd_repeat_delay", va, 1);
+    config_update("kbd_repeat_rate", vb, 1);
+    kbd_apply_repeat();
+}
+
+/* panel.conf: kbd_layouts / kbd_switch / kbd_caps / kbd_repeat_* are applied at start and on reload when X differs */
 static void kbd_boot_cb(const char *out, void *ud)
 {
     (void)ud;
     kbd_parse_query(out);
-    if (!cfg.kbd_layouts[0]) return;
-    KbdSet want;
-    kbd_split(cfg.kbd_layouts, "", &want);
-    char wl[160], wv[160];
+    if (!kbd_known) return;
+    if (!cfg.kbd_layouts[0] && !cfg.kbd_switch[0] && !cfg.kbd_caps[0]) { kbd_apply_repeat(); return; }
+    KbdSet want, cur;
+    if (cfg.kbd_layouts[0]) kbd_split(cfg.kbd_layouts, "", &want);
+    else kbd_current(&want);
+    kbd_current(&cur);
+    char wl[200], wv[200], cl[200], cv[200], wo[320];
     kbd_join(&want, wl, sizeof wl, wv, sizeof wv);
-    if (want.n < 1 || (kbd_known && !strcmp(kbd_layout, wl))) return;
-    kbd_apply_set(&want, false);
+    kbd_join(&cur, cl, sizeof cl, cv, sizeof cv);
+    kbd_build_opts(&want, wo, sizeof wo);
+    if (want.n >= 1 && (strcmp(wl, cl) || strcmp(wv, cv) || !opts_same(wo, kbd_opts))) kbd_apply_set(&want, false);
+    else kbd_apply_repeat();
 }
 
 static void kbd_boot(void) { kbd_query_async(kbd_boot_cb); }
@@ -1640,6 +1776,7 @@ static void panel_set_hidden(Panel *p, bool hide)
     panel_apply(p);
 }
 
+static void popup_kbd_closed(void);
 static bool popup_is_open(void);
 
 static void visual_init(void)
@@ -1778,10 +1915,10 @@ static void tray_init(void)
  *  Popups: menu, calendar, volume, notification centre, toast
  * ====================================================================== */
 
-typedef enum { PK_NONE, PK_MENU, PK_CALENDAR, PK_VOLUME, PK_NOTIFS } PopKind;
+typedef enum { PK_NONE, PK_MENU, PK_CALENDAR, PK_VOLUME, PK_NOTIFS, PK_KBD } PopKind;
 typedef enum {
     M_NONE, M_ACTIVATE, M_MINIMIZE, M_MAXIMIZE, M_CLOSE, M_MOVE_WS, M_PIN, M_UNPIN, M_LAUNCH,
-    M_POS_TOP, M_POS_BOTTOM, M_AUTOHIDE, M_DND, M_RELOAD, M_TRAY_HIDE, M_TRAY_SNI_HIDE, M_TRAY_EXPAND, M_LOGOUT, M_KBD_SET, M_KBD_ADD, M_KBD_DEL, M_POWER, M_POWER_YES, M_KBD_SETTINGS
+    M_POS_TOP, M_POS_BOTTOM, M_AUTOHIDE, M_DND, M_RELOAD, M_TRAY_HIDE, M_TRAY_SNI_HIDE, M_TRAY_EXPAND, M_LOGOUT, M_KBD_SET, M_KBD_ADDLANG, M_POWER, M_POWER_YES, M_KBD_SETTINGS
 } MenuId;
 typedef struct { char label[96]; int id, arg; bool sep, check, disabled; } MenuItem;
 
@@ -1829,6 +1966,7 @@ static void popup_close(void)
     pop.tid = 0;
     XUngrabPointer(dpy, CurrentTime);
     XUngrabKeyboard(dpy, CurrentTime);
+    if (pop.kind == PK_KBD) popup_kbd_closed();
     if (pop.surf) cairo_surface_destroy(pop.surf);
     if (pop.win) XDestroyWindow(dpy, pop.win);
     pop.surf = NULL;
@@ -2230,12 +2368,480 @@ static void volume_open(Panel *p, PRegion *r)
     audio_refresh(audio_changed_cb);
 }
 
+/* ---- keyboard: layouts (every XKB language, with search) and settings ---- */
+
+enum { KZ_NONE, KZ_TAB, KZ_ACTIVE, KZ_UP, KZ_DEL, KZ_SEARCH, KZ_RES, KZ_OPT };
+#define KUI_OPTS    5
+#define KUI_MAXRES  1024
+#define KUI_HEAD    PX(40)
+#define KUI_ROW     PX(30)
+#define KUI_RES     PX(26)
+#define KUI_OROW    PX(36)
+
+static struct {
+    int  tab;                       /* 0 = layouts, 1 = settings */
+    char q[64];
+    int  res[KUI_MAXRES], nres, scroll, sel;
+    XIM  im;
+    XIC  ic;
+    bool im_tried;
+} kui;
+
+static void grab_keys(void);
+
+static const char *const kui_switch_vals[] = {
+    "grp:alt_shift_toggle", "grp:ctrl_shift_toggle", "grp:alt_space_toggle", "grp:win_space_toggle",
+    "grp:ctrl_space_toggle", "grp:caps_toggle", "grp:shifts_toggle", "grp:alts_toggle", "grp:ctrls_toggle",
+    "grp:ctrl_alt_toggle", "none" };
+static const char *const kui_caps_vals[] = {
+    "default", "caps:escape", "caps:swapescape", "ctrl:nocaps", "caps:backspace", "caps:super", "caps:none" };
+static const char *const kui_shortcut_vals[] = { "super+space", "ctrl+space", "alt+space", "ctrl+alt+space", "none" };
+static const int kui_delay_vals[] = { 150, 200, 250, 300, 400, 500, 660, 800, 1000 };
+static const int kui_rate_vals[]  = { 10, 15, 20, 25, 30, 40, 50, 60 };
+
+static int kui_nact(void)
+{
+    KbdSet k;
+    kbd_current(&k);
+    return kbd_known && k.n > 0 ? k.n : 1;
+}
+
+static int kui_rows(void)
+{
+    int maxh = mons[0].h - PX(120);
+    int fixed = KUI_HEAD + 4 * KUI_ROW + PX(8) + PX(32) + PX(6) + PX(10);
+    int r = (maxh - fixed) / KUI_RES;
+    return r < 3 ? 3 : r > 8 ? 8 : r;
+}
+
+static int kui_height(void)
+{
+    if (kui.tab == 1) return KUI_HEAD + PX(4) + KUI_OPTS * KUI_OROW + PX(10);
+    return KUI_HEAD + kui_nact() * KUI_ROW + PX(8) + PX(32) + PX(6) + kui_rows() * KUI_RES + PX(10);
+}
+
+static void kui_clamp(void)
+{
+    int rows = kui_rows();
+    if (kui.sel >= 0) {
+        if (kui.sel < kui.scroll) kui.scroll = kui.sel;
+        if (kui.sel >= kui.scroll + rows) kui.scroll = kui.sel - rows + 1;
+    }
+    int mx = kui.nres - rows;
+    if (mx < 0) mx = 0;
+    if (kui.scroll > mx) kui.scroll = mx;
+    if (kui.scroll < 0) kui.scroll = 0;
+}
+
+static void kui_refilter(void)
+{
+    kui.nres = kbddb_search(kui.q, kui.res, KUI_MAXRES);
+    kui.scroll = 0;
+    kui.sel = kui.nres ? 0 : -1;
+}
+
+static bool kui_hit(int x, int y, int *z, int *i)
+{
+    *z = KZ_NONE;
+    *i = 0;
+    if (y < KUI_HEAD) {
+        for (int t = 0; t < 2; t++) {
+            int tx = PX(10) + t * (PX(130) + PX(6));
+            if (x >= tx && x < tx + PX(130) && y >= PX(6) && y < PX(34)) { *z = KZ_TAB; *i = t; return true; }
+        }
+        return false;
+    }
+    if (kui.tab == 1) {
+        int y0 = KUI_HEAD + PX(4);
+        if (y < y0) return false;
+        int r = (y - y0) / KUI_OROW;
+        if (r < KUI_OPTS) { *z = KZ_OPT; *i = r; return true; }
+        return false;
+    }
+    int n = kui_nact();
+    if (y < KUI_HEAD + n * KUI_ROW) {
+        int r = (y - KUI_HEAD) / KUI_ROW;
+        *i = r;
+        *z = x >= pop.w - PX(36) ? KZ_DEL : x >= pop.w - PX(70) ? KZ_UP : KZ_ACTIVE;
+        return true;
+    }
+    int ys = KUI_HEAD + n * KUI_ROW + PX(8);
+    if (y >= ys && y < ys + PX(32)) { *z = KZ_SEARCH; return true; }
+    int yr = ys + PX(32) + PX(6);
+    if (y >= yr) {
+        int r = (y - yr) / KUI_RES;
+        if (r < kui_rows() && kui.scroll + r < kui.nres) { *z = KZ_RES; *i = r; return true; }
+    }
+    return false;
+}
+
+/* ---- the settings rows ---- */
+static const char *kui_cur_switch(void)
+{
+    if (cfg.kbd_switch[0]) return cfg.kbd_switch;
+    static char b[48];
+    char o[320];
+    str_copy(o, sizeof o, kbd_opts);
+    char *sp = NULL;
+    for (char *t = strtok_r(o, ",", &sp); t; t = strtok_r(NULL, ",", &sp)) if (opt_is_switch(t)) { str_copy(b, sizeof b, t); return b; }
+    return "none";
+}
+
+static const char *kui_cur_caps(void)
+{
+    if (cfg.kbd_caps[0]) return cfg.kbd_caps;
+    static char b[48];
+    char o[320];
+    str_copy(o, sizeof o, kbd_opts);
+    char *sp = NULL;
+    for (char *t = strtok_r(o, ",", &sp); t; t = strtok_r(NULL, ",", &sp)) if (opt_is_caps(t)) { str_copy(b, sizeof b, t); return b; }
+    return "default";
+}
+
+static void kui_cur_repeat(int *delay, int *rate)
+{
+    unsigned d = 500, i = 33;
+    if (xkb_event >= 0) XkbGetAutoRepeatRate(dpy, XkbUseCoreKbd, &d, &i);
+    *delay = cfg.kbd_repeat_delay ? cfg.kbd_repeat_delay : (int)d;
+    *rate = cfg.kbd_repeat_rate ? cfg.kbd_repeat_rate : (i ? (int)(1000 / i) : 30);
+}
+
+static const char *kui_value_text(int row, char *buf, size_t n)
+{
+    buf[0] = 0;
+    if (row == 0) {
+        const char *v = kui_cur_switch();
+        if (!strcmp(v, "none")) return T("Disabled", "معطل");
+        const char *d = kbddb_option(v);
+        snprintf(buf, n, "%s", d ? d : v);
+    } else if (row == 1) {
+        const char *v = kui_cur_caps();
+        if (!strcmp(v, "default")) return T("Default", "الافتراضي");
+        if (!strcmp(v, "caps:escape")) return T("Also acts as Esc", "يعمل أيضاً كـ Esc");
+        if (!strcmp(v, "caps:swapescape")) return T("Swap with Esc", "تبديل مع Esc");
+        if (!strcmp(v, "ctrl:nocaps")) return T("Acts as Ctrl", "يعمل كـ Ctrl");
+        if (!strcmp(v, "caps:backspace")) return T("Acts as Backspace", "يعمل كـ Backspace");
+        if (!strcmp(v, "caps:super")) return T("Acts as Super", "يعمل كـ Super");
+        if (!strcmp(v, "caps:none")) return T("Disabled", "معطل");
+        snprintf(buf, n, "%s", v);
+    } else if (row == 2) {
+        int d, r;
+        kui_cur_repeat(&d, &r);
+        snprintf(buf, n, "%d ms", d);
+    } else if (row == 3) {
+        int d, r;
+        kui_cur_repeat(&d, &r);
+        snprintf(buf, n, "%d / s", r);
+    } else {
+        if (!strcasecmp(cfg.kbd_shortcut, "none") || !cfg.kbd_shortcut[0]) return T("Disabled", "معطل");
+        snprintf(buf, n, "%s", cfg.kbd_shortcut);
+        for (char *c = buf; *c; c++) { if (c == buf || c[-1] == '+') *c = (char)toupper((unsigned char)*c); }
+    }
+    return buf;
+}
+
+static const char *cycle_str(const char *const *v, int n, const char *cur, int dir)
+{
+    int idx = -1;
+    for (int i = 0; i < n; i++) if (!strcmp(v[i], cur)) idx = i;
+    if (idx < 0) return dir > 0 ? v[0] : v[n - 1];
+    return v[(idx + dir + n) % n];
+}
+
+static int cycle_num(const int *v, int n, int cur, int dir)
+{
+    if (dir > 0) { for (int i = 0; i < n; i++) if (v[i] > cur) return v[i]; return v[0]; }
+    for (int i = n - 1; i >= 0; i--) if (v[i] < cur) return v[i];
+    return v[n - 1];
+}
+
+static void kui_cycle(int row, int dir)
+{
+    int d, r;
+    kui_cur_repeat(&d, &r);
+    if (row == 0) kbd_set_option("kbd_switch", cycle_str(kui_switch_vals, COUNT(kui_switch_vals), kui_cur_switch(), dir));
+    else if (row == 1) kbd_set_option("kbd_caps", cycle_str(kui_caps_vals, COUNT(kui_caps_vals), kui_cur_caps(), dir));
+    else if (row == 2) kbd_set_repeat(cycle_num(kui_delay_vals, COUNT(kui_delay_vals), d, dir), r);
+    else if (row == 3) kbd_set_repeat(d, cycle_num(kui_rate_vals, COUNT(kui_rate_vals), r, dir));
+    else if (row == 4) {
+        const char *nv = cycle_str(kui_shortcut_vals, COUNT(kui_shortcut_vals), cfg.kbd_shortcut, dir);
+        str_copy(cfg.kbd_shortcut, sizeof cfg.kbd_shortcut, nv);
+        const char *v[1] = { nv };
+        config_update("kbd_shortcut", v, 1);
+        grab_keys();
+    }
+    mark_dirty();
+}
+
+/* ---- drawing ---- */
+static void kui_draw(cairo_t *cr)
+{
+    const int W = pop.w;
+    const char *tabs[2] = { T("Languages", "اللغات"), T("Settings", "الإعدادات") };
+    for (int t = 0; t < 2; t++) {
+        int tx = PX(10) + t * (PX(130) + PX(6));
+        bool act = kui.tab == t, hv = pop.hover == KZ_TAB * 1000 + t;
+        if (act || hv) {
+            set_rgb(cr, act ? th.accent : th.hover, act ? 0.95 : 1.0);
+            rounded_rect(cr, tx, PX(6), PX(130), PX(28), PX(6));
+            cairo_fill(cr);
+        }
+        text_draw(cr, tabs[t], tx + PX(65), PX(20), PX(120), PX(13), act, act ? contrast(th.accent) : th.fg, 1.0, 1);
+    }
+
+    if (kui.tab == 1) {
+        for (int r = 0; r < KUI_OPTS; r++) {
+            static const char *en[KUI_OPTS] = { "Switch layout with", "Caps Lock key", "Repeat delay", "Repeat speed", "Panel shortcut" };
+            static const char *ar[KUI_OPTS] = { "تبديل اللغة بـ", "زر Caps Lock", "تأخير التكرار", "سرعة التكرار", "اختصار اللوحة" };
+            int yy = KUI_HEAD + PX(4) + r * KUI_OROW;
+            if (pop.hover == KZ_OPT * 1000 + r) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, PX(6), yy, W - PX(12), KUI_OROW - PX(2), PX(6)); cairo_fill(cr); }
+            int pw = PX(200), px = W - PX(14) - pw;
+            text_draw(cr, T(en[r], ar[r]), PX(16), yy + KUI_OROW / 2.0, px - PX(24), PX(13), false, th.fg, 1.0, 0);
+            glyph_chevron(cr, px - PX(2), yy + (KUI_OROW - PX(20)) / 2.0 - PX(1), PX(20), th.dim, true);
+            glyph_chevron(cr, px + pw - PX(18), yy + (KUI_OROW - PX(20)) / 2.0 - PX(1), PX(20), th.dim, false);
+            char vb[160];
+            const char *vt = kui_value_text(r, vb, sizeof vb);
+            text_draw(cr, vt, px + pw / 2.0, yy + KUI_OROW / 2.0, pw - PX(44), PX(13), true, th.accent, 1.0, 1);
+        }
+        return;
+    }
+
+    KbdSet k;
+    kbd_current(&k);
+    int n = kui_nact();
+    for (int i = 0; i < n; i++) {
+        int yy = KUI_HEAD + i * KUI_ROW;
+        int hz = pop.hover / 1000, hi = pop.hover % 1000;
+        bool rowhv = hi == i && (hz == KZ_ACTIVE || hz == KZ_UP || hz == KZ_DEL);
+        if (rowhv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, PX(4), yy, W - PX(8), KUI_ROW - PX(2), PX(5)); cairo_fill(cr); }
+        if (!kbd_known || k.n == 0) {
+            text_draw(cr, T("Layouts are not available (setxkbmap not found)", "اللغات غير متاحة (setxkbmap غير موجود)"),
+                      PX(16), yy + KUI_ROW / 2.0, W - PX(32), PX(12), false, th.dim, 1.0, 0);
+            break;
+        }
+        if (i == kbd_group) {
+            set_rgb(cr, th.accent, 1.0);
+            cairo_set_line_width(cr, PX(2));
+            cairo_move_to(cr, PX(11), yy + KUI_ROW / 2.0);
+            cairo_line_to(cr, PX(15), yy + KUI_ROW / 2.0 + PX(4));
+            cairo_line_to(cr, PX(22), yy + KUI_ROW / 2.0 - PX(5));
+            cairo_stroke(cr);
+        }
+        char lb[128];
+        kbd_label(k.lay[i], k.var[i], lb, sizeof lb);
+        text_draw(cr, lb, PX(30), yy + KUI_ROW / 2.0, W - PX(110), PX(13), i == kbd_group, th.fg, 1.0, 0);
+        if (n > 1) {
+            if (i > 0) {
+                bool h = rowhv && hz == KZ_UP;
+                set_rgb(cr, h ? th.accent : th.dim, 1.0);
+                cairo_set_line_width(cr, PX(2));
+                double cx = W - PX(52), cy = yy + KUI_ROW / 2.0;
+                cairo_move_to(cr, cx - PX(5), cy + PX(3));
+                cairo_line_to(cr, cx, cy - PX(3));
+                cairo_line_to(cr, cx + PX(5), cy + PX(3));
+                cairo_stroke(cr);
+            }
+            bool h = rowhv && hz == KZ_DEL;
+            text_draw(cr, "\xC3\x97", W - PX(18), yy + KUI_ROW / 2.0, 0, PX(18), false, h ? th.danger : th.dim, 1.0, 1);
+        }
+    }
+
+    int ys = KUI_HEAD + n * KUI_ROW + PX(8);
+    set_rgb(cr, th.hover, 1.0);
+    rounded_rect(cr, PX(10), ys, W - PX(20), PX(32), PX(6));
+    cairo_fill(cr);
+    if (kui.q[0]) {
+        text_draw(cr, kui.q, PX(20), ys + PX(16), W - PX(90), PX(13), false, th.fg, 1.0, 0);
+        double cx = PX(20) + text_w(kui.q, PX(13), false) + 1;
+        set_rgb(cr, th.accent, 1.0);
+        cairo_rectangle(cr, cx, ys + PX(8), PX(1) > 1 ? PX(1) : 1, PX(16));
+        cairo_fill(cr);
+    } else {
+        text_draw(cr, T("Type to search all languages…", "اكتب للبحث في كل اللغات…"), PX(20), ys + PX(16), W - PX(90), PX(13), false, th.dim, 1.0, 0);
+    }
+    char cnt[24];
+    snprintf(cnt, sizeof cnt, "%d", kui.nres);
+    text_draw(cr, cnt, W - PX(18), ys + PX(16), 0, PX(11), false, th.dim, 1.0, 2);
+
+    int yr = ys + PX(32) + PX(6), rows = kui_rows();
+    if (!kui.nres) text_draw(cr, T("No matching language", "لا توجد لغة مطابقة"), W / 2.0, yr + PX(14), W - PX(32), PX(12), false, th.dim, 1.0, 1);
+    for (int r = 0; r < rows; r++) {
+        int idx = kui.scroll + r;
+        if (idx >= kui.nres) break;
+        const KbdEntry *e = kbddb_at(kui.res[idx]);
+        if (!e) continue;
+        int yy = yr + r * KUI_RES;
+        bool on = false;
+        for (int j = 0; j < k.n; j++) if (!strcmp(k.lay[j], e->code) && !strcmp(k.var[j], e->variant)) on = true;
+        bool hl = idx == kui.sel;
+        if (hl) { set_rgb(cr, th.accent, 0.95); rounded_rect(cr, PX(4), yy, W - PX(14), KUI_RES - PX(2), PX(5)); cairo_fill(cr); }
+        uint32_t fg = hl ? contrast(th.accent) : th.fg;
+        if (on) {
+            set_rgb(cr, fg, 1.0);
+            cairo_set_line_width(cr, PX(2));
+            cairo_move_to(cr, PX(11), yy + KUI_RES / 2.0);
+            cairo_line_to(cr, PX(15), yy + KUI_RES / 2.0 + PX(4));
+            cairo_line_to(cr, PX(22), yy + KUI_RES / 2.0 - PX(5));
+            cairo_stroke(cr);
+        }
+        char lb[160], code[80];
+        kbd_label(e->code, e->variant, lb, sizeof lb);
+        if (e->variant[0]) snprintf(code, sizeof code, "%s(%s)", e->code, e->variant); else snprintf(code, sizeof code, "%s", e->code);
+        int cw = (int)text_w(code, PX(11), false) + PX(6);
+        if (cw > PX(120)) cw = PX(120);
+        text_draw(cr, lb, PX(30), yy + KUI_RES / 2.0, W - PX(60) - cw, PX(13), false, fg, 1.0, 0);
+        text_draw(cr, code, W - PX(18), yy + KUI_RES / 2.0, PX(120), PX(11), false, fg, 0.65, 2);
+    }
+    if (kui.nres > rows) {
+        double th_ = rows * (double)KUI_RES, tr = th_ * rows / kui.nres;
+        if (tr < PX(16)) tr = PX(16);
+        double ty = yr + (th_ - tr) * kui.scroll / (kui.nres - rows);
+        set_rgb(cr, th.dim, 0.5);
+        rounded_rect(cr, W - PX(7), ty, PX(3), tr, PX(1.5));
+        cairo_fill(cr);
+    }
+}
+
+/* ---- input ---- */
+static void kui_toggle_entry(int idx)
+{
+    const KbdEntry *e = idx >= 0 && idx < kui.nres ? kbddb_at(kui.res[idx]) : NULL;
+    if (!e) return;
+    KbdSet k;
+    kbd_current(&k);
+    for (int j = 0; j < k.n; j++)
+        if (!strcmp(k.lay[j], e->code) && !strcmp(k.var[j], e->variant)) { kbd_remove(j); return; }   /* already active: remove it */
+    kbd_add_entry(e->code, e->variant);
+}
+
+static void kui_press(int x, int y, int b)
+{
+    if (b == 4 || b == 5) {
+        if (kui.tab == 0) { kui.scroll += b == 4 ? -3 : 3; kui_clamp(); mark_dirty(); }
+        return;
+    }
+    int z, i;
+    if (!kui_hit(x, y, &z, &i)) return;
+    switch (z) {
+    case KZ_TAB: if (b == 1) kui.tab = i; break;
+    case KZ_ACTIVE: if (b == 1) kbd_set(i); break;
+    case KZ_UP: if (b == 1) kbd_move_up(i); break;
+    case KZ_DEL: if (b == 1) kbd_remove(i); break;
+    case KZ_RES: if (b == 1) kui_toggle_entry(kui.scroll + i); break;
+    case KZ_OPT: if (b == 1 || b == 3) kui_cycle(i, b == 1 ? 1 : -1); break;
+    default: break;
+    }
+    mark_dirty();
+}
+
+static void kui_motion(int x, int y)
+{
+    int z, i, hv = -1;
+    if (kui_hit(x, y, &z, &i) && z != KZ_SEARCH) {
+        hv = z * 1000 + i;
+        if (z == KZ_RES) kui.sel = kui.scroll + i;
+    }
+    if (hv != pop.hover) { pop.hover = hv; mark_dirty(); }
+}
+
+/* returns true when the key was used */
+static bool kui_key(XKeyEvent *e, KeySym ks)
+{
+    if (ks == XK_Escape) return false;
+    if (ks == XK_Tab) { kui.tab = !kui.tab; popup_resize(pop.w, kui_height()); mark_dirty(); return true; }
+    if (kui.tab != 0) return true;
+    int rows = kui_rows();
+    if (ks == XK_Down || ks == XK_Up || ks == XK_Page_Down || ks == XK_Page_Up || ks == XK_Home || ks == XK_End) {
+        if (kui.nres) {
+            int s = kui.sel < 0 ? 0 : kui.sel;
+            if (ks == XK_Down) s++;
+            else if (ks == XK_Up) s--;
+            else if (ks == XK_Page_Down) s += rows;
+            else if (ks == XK_Page_Up) s -= rows;
+            else if (ks == XK_Home) s = 0;
+            else s = kui.nres - 1;
+            kui.sel = s < 0 ? 0 : s >= kui.nres ? kui.nres - 1 : s;
+            pop.hover = -1;
+            kui_clamp();
+        }
+        mark_dirty();
+        return true;
+    }
+    if (ks == XK_Return || ks == XK_KP_Enter) { if (kui.sel >= 0) kui_toggle_entry(kui.sel); mark_dirty(); return true; }
+    if (ks == XK_BackSpace) {
+        size_t l = strlen(kui.q);
+        while (l > 0) { l--; if (((unsigned char)kui.q[l] & 0xC0) != 0x80) break; }
+        kui.q[l] = 0;
+        kui_refilter();
+        mark_dirty();
+        return true;
+    }
+    if (e->state & (ControlMask | Mod1Mask | Mod4Mask)) return true;
+    char buf[32];
+    int len = 0;
+    KeySym k2;
+    if (kui.ic) {
+        Status st = 0;
+        len = Xutf8LookupString(kui.ic, e, buf, (int)sizeof buf - 1, &k2, &st);
+        if (st != XLookupChars && st != XLookupBoth) len = 0;
+    } else {
+        len = XLookupString(e, buf, (int)sizeof buf - 1, &k2, NULL);
+    }
+    if (len <= 0) return true;
+    buf[len] = 0;
+    if (len == 1 && ((unsigned char)buf[0] < 0x20 || buf[0] == 0x7f)) return true;
+    if (strlen(kui.q) + (size_t)len < sizeof kui.q) {
+        strcat(kui.q, buf);
+        kui_refilter();
+        mark_dirty();
+    }
+    return true;
+}
+
+static void kbd_ui_open(int tab)
+{
+    kbddb_load();
+    kui.tab = tab ? 1 : 0;
+    kui.q[0] = 0;
+    kui_refilter();
+    Panel *pp = NULL;
+    PRegion *rr = NULL;
+    for (int i = 0; i < npanels && !rr; i++)
+        for (int j = 0; j < panels[i].nreg; j++)
+            if (panels[i].reg[j].kind == R_KBD) { pp = &panels[i]; rr = &pp->reg[j]; break; }
+    int w = PX(400), h = kui_height(), x, y;
+    if (rr) anchor_xy(pp, rr, w, h, &x, &y);
+    else { x = mons[0].x + mons[0].w - w - PX(10); y = cfg.position == 0 ? PX(50) : mons[0].y + mons[0].h - h - PX(50); }
+    popup_open(PK_KBD, R_KBD, x, y, w, h);
+    if (!kui.im_tried) {
+        kui.im_tried = true;
+        XSetLocaleModifiers("@im=none");
+        kui.im = XOpenIM(dpy, NULL, NULL, NULL);
+    }
+    if (kui.im)
+        kui.ic = XCreateIC(kui.im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, pop.win,
+                           XNFocusWindow, pop.win, NULL);
+}
+
+static void popup_kbd_closed(void)
+{
+    if (kui.ic) { XDestroyIC(kui.ic); kui.ic = NULL; }
+}
+
 static void popup_draw(void)
 {
     if (pop.kind == PK_NONE || !pop.surf) return;
     if (pop.kind == PK_NOTIFS) popup_resize(pop.w, nc_height());
     if (pop.kind == PK_VOLUME) {
         int nh = vol_layout().height;
+        if (nh != pop.h) {
+            if (cfg.position != 0) { pop.y -= nh - pop.h; if (pop.y < 0) pop.y = 0; }
+            XMoveWindow(dpy, pop.win, pop.x, pop.y);
+            popup_resize(pop.w, nh);
+        }
+    }
+    if (pop.kind == PK_KBD) {
+        int nh = kui_height();
         if (nh != pop.h) {
             if (cfg.position != 0) { pop.y -= nh - pop.h; if (pop.y < 0) pop.y = 0; }
             XMoveWindow(dpy, pop.win, pop.x, pop.y);
@@ -2277,6 +2883,7 @@ static void popup_draw(void)
     case PK_CALENDAR: calendar_draw(cr); break;
     case PK_VOLUME:   volume_draw(cr); break;
     case PK_NOTIFS:   notifs_draw(cr); break;
+    case PK_KBD:      kui_draw(cr); break;
     default: break;
     }
     cairo_destroy(cr);
@@ -2684,9 +3291,8 @@ static void menu_activate(int id, int arg, Window tw, int ti)
     }
     case M_TRAY_EXPAND: stt.tray_expanded = !stt.tray_expanded; save_state(); mark_dirty(); break;
     case M_KBD_SET: kbd_set(arg); break;
-    case M_KBD_SETTINGS: spawn_shell("nema-keyboard"); break;
-    case M_KBD_ADD: kbd_add(arg); break;
-    case M_KBD_DEL: kbd_remove(arg); break;
+    case M_KBD_SETTINGS: kbd_ui_open(1); break;
+    case M_KBD_ADDLANG: kbd_ui_open(0); break;
     case M_POWER:
         if (arg >= 0 && arg < PWR__COUNT) {
             if (power_needs_confirm((PowerAction)arg)) menu_for_power_confirm((PowerAction)arg);
@@ -2744,37 +3350,18 @@ static void menu_for_launcher(int idx, int rx, int ry)
 static void menu_for_kbd(int rx, int ry)
 {
     menu_reset();
-    for (int i = 0; i < kbd_ngroups; i++) menu_add(kbd_name[i][0] ? kbd_name[i] : kbd_code[i], M_KBD_SET, i, i == kbd_group, false);
-    if (!kbd_ngroups) menu_add(T("No keyboard layout found", "لا توجد لغة لوحة مفاتيح"), M_NONE, 0, false, true);
     KbdSet k;
-    kbd_split(kbd_layout, kbd_variant, &k);
-    if (kbd_known && k.n > 0) {
-        if (k.n < KBD_MAX) {
-            menu_sep();
-            int shown = 0;
-            for (int i = 0; i < KBD_NPRESETS && shown < 9; i++) {
-                bool have = false;
-                for (int j = 0; j < k.n; j++) if (!strcmp(k.lay[j], kbd_presets[i].code)) have = true;
-                if (have) continue;
-                char l[128];
-                snprintf(l, sizeof l, "%s %s", T("Add", "إضافة"), T(kbd_presets[i].en, kbd_presets[i].ar));
-                menu_add(l, M_KBD_ADD, i, false, false);
-                shown++;
-            }
-        }
-        if (k.n > 1) {
-            menu_sep();
-            for (int i = 0; i < k.n; i++) {
-                char l[128];
-                snprintf(l, sizeof l, "%s %s", T("Remove", "حذف"), kbd_label(k.lay[i]));
-                menu_add(l, M_KBD_DEL, i, false, false);
-            }
-        }
+    kbd_current(&k);
+    for (int i = 0; i < kbd_ngroups; i++) {
+        char lb[200];
+        if (kbd_known && i < k.n) kbd_label(k.lay[i], k.var[i], lb, sizeof lb);
+        else snprintf(lb, sizeof lb, "%s", kbd_name[i][0] ? kbd_name[i] : kbd_code[i]);
+        menu_add(lb, M_KBD_SET, i, i == kbd_group, false);
     }
-    if (cmd_exists("nema-keyboard")) {
-        menu_sep();
-        menu_add(T("Keyboard settings…", "إعدادات لوحة المفاتيح…"), M_KBD_SETTINGS, 0, false, false);
-    }
+    if (!kbd_ngroups) menu_add(T("No keyboard layout found", "لا توجد لغة لوحة مفاتيح"), M_NONE, 0, false, true);
+    menu_sep();
+    menu_add(T("Add or remove languages…", "إضافة أو حذف لغات…"), M_KBD_ADDLANG, 0, false, false);
+    menu_add(T("Keyboard settings…", "إعدادات لوحة المفاتيح…"), M_KBD_SETTINGS, 0, false, false);
     menu_show(rx, ry);
 }
 
@@ -2863,7 +3450,7 @@ static void panel_press(Panel *p, XButtonEvent *e)
         if (b >= 1 && b <= 3) sni_click(r->arg, b, e->x_root, e->y_root);
         break;
     case R_KBD:
-        if (b == 1) { if (kbd_ngroups > 1) kbd_next(); else menu_for_kbd(e->x_root, e->y_root); }
+        if (b == 1) { if (kbd_ngroups > 1) kbd_next(); else kbd_ui_open(0); }
         else if (b == 3) menu_for_kbd(e->x_root, e->y_root);
         else if (b == 4) kbd_prev();
         else if (b == 5) kbd_next();
@@ -2953,6 +3540,7 @@ static void popup_press(XButtonEvent *e)
         }
         break;
     }
+    case PK_KBD: kui_press(x, y, (int)e->button); break;
     case PK_NOTIFS: {
         int bw = PX(86), bh = PX(26), by = (nc_head() - bh) / 2;
         int cx = pop.w - PX(10) - bw, dx = cx - PX(8) - bw;
@@ -3023,13 +3611,31 @@ static bool is_own_window(Window w)
     return w == tray_owner || (pop.win && w == pop.win) || (toast.win && w == toast.win);
 }
 
+/* kbd_shortcut = super+space | ctrl+alt+k | none : a chord that switches to the next layout */
+static bool kbd_shortcut_parse(const char *spec, unsigned *mods, KeySym *ks)
+{
+    char b[64];
+    str_copy(b, sizeof b, spec);
+    *mods = 0;
+    *ks = NoSymbol;
+    char *sp = NULL;
+    for (char *t = strtok_r(b, "+", &sp); t; t = strtok_r(NULL, "+", &sp)) {
+        str_trim(t);
+        if (!strcasecmp(t, "super") || !strcasecmp(t, "win") || !strcasecmp(t, "mod4")) *mods |= Mod4Mask;
+        else if (!strcasecmp(t, "ctrl") || !strcasecmp(t, "control")) *mods |= ControlMask;
+        else if (!strcasecmp(t, "alt") || !strcasecmp(t, "mod1")) *mods |= Mod1Mask;
+        else if (!strcasecmp(t, "shift")) *mods |= ShiftMask;
+        else { *ks = XStringToKeysym(t); if (*ks == NoSymbol) { char lo[32]; str_copy(lo, sizeof lo, t); for (char *c = lo; *c; c++) *c = (char)tolower((unsigned char)*c); *ks = XStringToKeysym(lo); } }
+    }
+    return *ks != NoSymbol && *mods != 0;
+}
+
 static void grab_keys(void)
 {
     XUngrabKey(dpy, AnyKey, AnyModifier, root);
-    if (!cfg.shortcuts) return;
     g_keygrab_failed = false;
     unsigned locks[4] = { 0, LockMask, Mod2Mask, LockMask | Mod2Mask };
-    for (int l = 0; l < 4; l++) {
+    for (int l = 0; l < 4 && cfg.shortcuts; l++) {
         for (int i = 0; i < 9; i++) {
             KeyCode kc = XKeysymToKeycode(dpy, (KeySym)(XK_1 + i));
             if (!kc) continue;
@@ -3040,14 +3646,26 @@ static void grab_keys(void)
         if (lf) XGrabKey(dpy, lf, ControlMask | Mod1Mask | locks[l], root, False, GrabModeAsync, GrabModeAsync);
         if (rt) XGrabKey(dpy, rt, ControlMask | Mod1Mask | locks[l], root, False, GrabModeAsync, GrabModeAsync);
     }
+    unsigned km;
+    KeySym kks;
+    if (cfg.kbd_shortcut[0] && strcasecmp(cfg.kbd_shortcut, "none")) {
+        if (kbd_shortcut_parse(cfg.kbd_shortcut, &km, &kks)) {
+            KeyCode kc = XKeysymToKeycode(dpy, kks);
+            for (int l = 0; l < 4 && kc; l++) XGrabKey(dpy, kc, km | locks[l], root, False, GrabModeAsync, GrabModeAsync);
+        } else LOGW("kbd_shortcut: cannot understand \"%s\" (example: super+space)", cfg.kbd_shortcut);
+    }
     XSync(dpy, False);
-    if (g_keygrab_failed) LOGW("some workspace shortcuts are already grabbed by another program");
+    if (g_keygrab_failed) LOGW("some shortcuts are already grabbed by another program");
 }
 
 static void global_key(XKeyEvent *e)
 {
     unsigned mods = e->state & (ShiftMask | ControlMask | Mod1Mask | Mod4Mask);
     KeySym ks = XLookupKeysym(e, 0);
+    unsigned km;
+    KeySym kks;
+    if (cfg.kbd_shortcut[0] && strcasecmp(cfg.kbd_shortcut, "none") && kbd_shortcut_parse(cfg.kbd_shortcut, &km, &kks) &&
+        mods == km && ks == kks) { kbd_next(); return; }
     if (mods == Mod4Mask && ks >= XK_1 && ks <= XK_9) act_switch_desktop((unsigned long)(ks - XK_1));
     else if (mods == (Mod4Mask | ShiftMask) && ks >= XK_1 && ks <= XK_9 && active_win && !is_own_window(active_win)) {
         act_move_to_desktop(active_win, (unsigned long)(ks - XK_1));
@@ -3099,7 +3717,8 @@ static void handle_event(XEvent *ev)
     case MotionNotify: {
         Window w = ev->xmotion.window;
         if (popup_is_open() && w == pop.win) {
-            if (pop.kind == PK_MENU) {
+            if (pop.kind == PK_KBD) kui_motion(ev->xmotion.x, ev->xmotion.y);
+            else if (pop.kind == PK_MENU) {
                 int i = menu_item_at(ev->xmotion.y);
                 if (i != pop.hover) { pop.hover = i; mark_dirty(); }
             } else if (pop.kind == PK_VOLUME && pop.dragging) volume_drag(ev->xmotion.x);
@@ -3134,7 +3753,11 @@ static void handle_event(XEvent *ev)
         break;
     }
     case KeyPress:
-        if (popup_is_open()) popup_key(XLookupKeysym(&ev->xkey, 0));
+        if (popup_is_open()) {
+            KeySym pks = XLookupKeysym(&ev->xkey, 0);
+            if (pop.kind == PK_KBD && kui_key(&ev->xkey, pks)) { popup_touch(); break; }
+            popup_key(pks);
+        }
         else global_key(&ev->xkey);
         break;
     case PropertyNotify: {
@@ -3303,18 +3926,47 @@ static void ipc_command(char *line, char *reply, size_t n)
                  nbus_has_notifications(), nbus_has_sni(), npanels, g_scale);
         size_t used = strlen(reply);
         if (used < n)
-            snprintf(reply + used - 1, n - used + 1, " kbd=%s kbd_groups=%d kbd_index=%d volume=%d muted=%d\n",
-                     kbd_ngroups > 0 ? kbd_code[kbd_group & 3] : "-", kbd_ngroups, kbd_group, vol_get()->pct, vol_get()->muted);
+            snprintf(reply + used - 1, n - used + 1, " kbd=%s kbd_groups=%d kbd_index=%d layouts=%s variants=%s options=%s volume=%d muted=%d\n",
+                     kbd_ngroups > 0 ? kbd_code[kbd_group & 3] : "-", kbd_ngroups, kbd_group, kbd_layout, kbd_variant, kbd_opts, vol_get()->pct, vol_get()->muted);
     } else if (!strcmp(line, "kbd-next")) { kbd_next(); snprintf(reply, n, "ok\n"); }
     else if (!strcmp(line, "kbd-prev")) { kbd_prev(); snprintf(reply, n, "ok\n"); }
     else if (!strcmp(line, "kbd-set")) { kbd_set(atoi(arg)); snprintf(reply, n, "ok\n"); }
     else if (!strcmp(line, "kbd-add")) {
-        int found = -1;
-        for (int i = 0; i < KBD_NPRESETS; i++) if (!strcmp(arg, kbd_presets[i].code)) found = i;
-        if (found < 0) snprintf(reply, n, "error: unknown layout code (e.g. ara, fr, de, ru)\n");
+        KbdSet one;
+        kbd_split(arg, "", &one);
+        kbddb_load();
+        if (one.n != 1 || !kbddb_name(one.lay[0], one.var[0])) snprintf(reply, n, "error: unknown layout (examples: fr, ara, ara(azerty), jp, in(hin-wx))\n");
         else if (!kbd_known) snprintf(reply, n, "error: the current layouts are not known yet, try again\n");
-        else { kbd_add(found); snprintf(reply, n, "ok\n"); }
+        else { kbd_add_entry(one.lay[0], one.var[0]); snprintf(reply, n, "ok\n"); }
     }
+    else if (!strcmp(line, "kbd-remove")) { kbd_remove(atoi(arg)); snprintf(reply, n, "ok\n"); }
+    else if (!strcmp(line, "kbd-search")) {
+        kbddb_load();
+        int res[8];
+        static int all[1024];
+        int total = kbddb_search(arg, all, 1024);
+        int cnt = total < 8 ? total : 8;
+        memcpy(res, all, (size_t)cnt * sizeof *res);
+        size_t o = (size_t)snprintf(reply, n, "ok total=%d", total);
+        for (int i = 0; i < cnt && o < n; i++) {
+            const KbdEntry *e = kbddb_at(res[i]);
+            o += (size_t)snprintf(reply + o, n - o, " %s%s%s%s", e->code, e->variant[0] ? "(" : "", e->variant, e->variant[0] ? ")" : "");
+        }
+        if (o < n) snprintf(reply + o, n - o, "\n");
+    }
+    else if (!strcmp(line, "kbd-option")) {
+        char *val = strchr(arg, ' ');
+        if (val) { *val++ = 0; str_trim(val); }
+        if (val && !strcmp(arg, "switch")) { kbd_set_option("kbd_switch", val); snprintf(reply, n, "ok\n"); }
+        else if (val && !strcmp(arg, "caps")) { kbd_set_option("kbd_caps", val); snprintf(reply, n, "ok\n"); }
+        else snprintf(reply, n, "error: usage: kbd-option switch grp:alt_shift_toggle|none  /  kbd-option caps caps:escape|ctrl:nocaps|default\n");
+    }
+    else if (!strcmp(line, "kbd-repeat")) {
+        int d = 0, r = 0;
+        if (sscanf(arg, "%d %d", &d, &r) == 2 && d >= 100 && d <= 2000 && r >= 1 && r <= 100) { kbd_set_repeat(d, r); snprintf(reply, n, "ok\n"); }
+        else snprintf(reply, n, "error: usage: kbd-repeat DELAY_MS RATE_PER_SEC\n");
+    }
+    else if (!strcmp(line, "kbd-ui")) { kbd_ui_open(!strcmp(arg, "settings") ? 1 : 0); snprintf(reply, n, "ok\n"); }
     else if (!strcmp(line, "kbd-layouts")) {
         KbdSet k;
         kbd_split(arg, "", &k);
@@ -3338,13 +3990,15 @@ static void ipc_command(char *line, char *reply, size_t n)
                                               panels[0].wx + panels[0].reg[i].x, panels[0].wy + panels[0].reg[i].y,
                                               panels[0].reg[i].w, panels[0].reg[i].h);
         }
+        if (pop.kind == PK_KBD && o < n)
+            o += (size_t)snprintf(reply + o, n - o, " popup=kbd,%d,%d,%d,%d tab=%d results=%d", pop.x, pop.y, pop.w, pop.h, kui.tab, kui.nres);
         if (pop.kind == PK_MENU && o < n)
             o += (size_t)snprintf(reply + o, n - o, " menu=%d,%d,%d,%d items=%d", pop.x, pop.y, pop.w, pop.h, pop.nitems);
         else if (o < n) o += (size_t)snprintf(reply + o, n - o, " menu=none");
         if (o < n) snprintf(reply + o, n - o, "\n");
     }
     else if (!strcmp(line, "quit")) { ev_quit = true; snprintf(reply, n, "ok\n"); }
-    else snprintf(reply, n, "error: unknown command (reload, toggle-start, dnd [on|off], notify S | B, clear, workspace N, status, info, power ACTION, kbd-add CODE, kbd-layouts LIST, quit)\n");
+    else snprintf(reply, n, "error: unknown command (reload, toggle-start, dnd [on|off], notify S | B, clear, workspace N, status, info, power ACTION, kbd-add CODE, kbd-remove N, kbd-search Q, kbd-option switch|caps V, kbd-repeat D R, kbd-ui [settings], kbd-layouts LIST, quit)\n");
 }
 
 typedef struct { bool used; int fd; char buf[512]; size_t len; int tid; } IpcClient;
@@ -3584,6 +4238,7 @@ int main(int argc, char **argv)
 
     panels_sync();
     tray_init();
+    kbddb_load();
     kbd_init();
     kbd_boot();
     vol_init(vol_changed_cb);
