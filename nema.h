@@ -66,6 +66,20 @@ typedef struct {
     char     start_cmd[256];
     char     start_label[32];
     char     session_cmd[128];
+
+    /* Power actions and keyboard layout settings. */
+    char     lock_cmd[256];
+    char     suspend_cmd[256];
+    char     logout_cmd[256];
+    char     restart_cmd[256];
+    char     shutdown_cmd[256];
+    bool     confirm_power;
+    bool     lock_on_suspend;
+    bool     power_button;
+    char     kbd_layouts[128];
+    char     kbd_options[128];
+    char     kbd_shortcut[64];
+
     bool     all_workspaces;
     int      max_button_width;    /* logical px */
     char     clock_format[48];

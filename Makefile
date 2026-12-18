@@ -1,7 +1,7 @@
 # Nema Panel
 CC      ?= cc
 CFLAGS  ?= -O2 -g
-CFLAGS  += -std=gnu11 -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE
+CFLAGS  += -std=gnu11 -Wall -Wextra -fstack-protector-strong -fPIE
 LDFLAGS += -pie -Wl,-z,relro,-z,now
 
 PKGS    := cairo x11

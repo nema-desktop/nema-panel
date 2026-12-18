@@ -9,7 +9,7 @@
 
 pkgname=nema-panel-git
 _pkgname=nema-panel
-pkgver=1.0.0.r2.3055710
+pkgver=1.0.0
 pkgrel=1
 
 pkgdesc='Lightweight X11 panel for Nema Desktop: taskbar, workspaces, XEmbed/SNI tray, notifications'
@@ -43,38 +43,24 @@ optdepends=(
   'icewm: recommended window manager'
 )
 
-source=("${_pkgname}::git+${url}.git")
-
-sha256sums=('SKIP')
-
-pkgver() {
-  cd "${_pkgname}"
-
-  local ver
-
-  if ver=$(git describe --long --tags 2>/dev/null); then
-    printf '%s\n' "$ver" | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
-  else
-    printf '1.0.0.r%s.%s' \
-      "$(git rev-list --count HEAD)" \
-      "$(git rev-parse --short HEAD)"
-  fi
-}
+# Build from this corrected source tree; do not clone the unpatched Git repository.
+source=()
+sha256sums=()
 
 build() {
-  cd "${_pkgname}"
+  cd "$startdir"
 
   make PREFIX=/usr
 }
 
 check() {
-  cd "${_pkgname}"
+  cd "$startdir"
 
   ./nema-panel --version
 }
 
 package() {
-  cd "${_pkgname}"
+  cd "$startdir"
 
   make PREFIX=/usr DESTDIR="${pkgdir}" install
 
