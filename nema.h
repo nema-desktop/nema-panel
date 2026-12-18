@@ -105,6 +105,14 @@ const char *config_file(void);
 bool        state_load(State *s);
 bool        state_save(const State *s);
 
+/* ------------------------------------------------------------ power */
+typedef enum { PWR_LOCK, PWR_SUSPEND, PWR_LOGOUT, PWR_RESTART, PWR_SHUTDOWN, PWR__COUNT } PowerAction;
+typedef void (*PowerDone)(PowerAction a, bool ok, const char *msg);
+const char *power_name(PowerAction a);
+bool power_parse(const char *s, PowerAction *out);
+bool power_command(const Config *c, PowerAction a, char *out, size_t n);   /* the shell command that would run */
+bool power_do(const Config *c, PowerAction a, PowerDone done, char *err, size_t errn);
+
 /* ------------------------------------------------------------ icons */
 cairo_surface_t *icon_by_name(const char *name, const char *extra_dir);   /* new ref or NULL */
 cairo_surface_t *icon_from_argb32(const uint32_t *argb, int w, int h);    /* 0xAARRGGBB, non-premultiplied */

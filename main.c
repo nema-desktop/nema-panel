@@ -436,6 +436,22 @@ static void glyph_battery(cairo_t *cr, double x, double y, double s, uint32_t co
     cairo_restore(cr);
 }
 
+static void glyph_power(cairo_t *cr, double x, double y, double s, uint32_t col)
+{
+    cairo_save(cr);
+    cairo_translate(cr, x, y);
+    cairo_scale(cr, s, s);
+    set_rgb(cr, col, 1.0);
+    cairo_set_line_width(cr, 0.10);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_arc(cr, 0.5, 0.54, 0.30, -M_PI / 2 + 0.65, -M_PI / 2 + 2 * M_PI - 0.65);
+    cairo_stroke(cr);
+    cairo_move_to(cr, 0.5, 0.14);
+    cairo_line_to(cr, 0.5, 0.50);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+}
+
 static void glyph_bell(cairo_t *cr, double x, double y, double s, uint32_t col, bool dnd)
 {
     cairo_save(cr);
@@ -781,6 +797,216 @@ static void kbd_set(int g)
     if (g >= 0 && g < kbd_ngroups) XkbLockGroup(dpy, XkbUseCoreKbd, (unsigned)g);
 }
 
+/* ---- layout management: list, add, remove (setxkbmap) and keep panel.conf in sync ----
+ * Nothing else is needed for this: no helper package. XKB keeps the layouts as "groups";
+ * the panel reads them, switches between them, and (when asked) changes the list with
+ * setxkbmap. The list is saved as kbd_layouts in panel.conf and re-applied at the next
+ * start, so it survives X server resets and sessions that never configured a second layout. */
+
+static const char *T(const char *en, const char *ar);
+static void toast_message(const char *summary, const char *body);
+
+#define KBD_MAX 4
+typedef struct { int n; char lay[KBD_MAX][24]; char var[KBD_MAX][24]; } KbdSet;
+
+static char kbd_layout[160], kbd_variant[160], kbd_opts[320];   /* from "setxkbmap -query" */
+static bool kbd_known;
+
+static const struct { const char *code, *en, *ar; } kbd_presets[] = {
+    { "us", "English (US)", "الإنجليزية (US)" }, { "ara", "Arabic", "العربية" },
+    { "fr", "French", "الفرنسية" },   { "de", "German", "الألمانية" },
+    { "es", "Spanish", "الإسبانية" }, { "ru", "Russian", "الروسية" },
+    { "tr", "Turkish", "التركية" },   { "ir", "Persian", "الفارسية" },
+    { "it", "Italian", "الإيطالية" }, { "pt", "Portuguese", "البرتغالية" },
+    { "il", "Hebrew", "العبرية" },    { "gr", "Greek", "اليونانية" },
+    { "ua", "Ukrainian", "الأوكرانية" }, { "pl", "Polish", "البولندية" },
+    { "pk", "Urdu", "الأردية" },      { "in", "Hindi", "الهندية" },
+};
+#define KBD_NPRESETS ((int)(sizeof kbd_presets / sizeof *kbd_presets))
+
+static void kbd_split(const char *layouts, const char *variants, KbdSet *k)
+{
+    memset(k, 0, sizeof *k);
+    char l[160];
+    str_copy(l, sizeof l, layouts ? layouts : "");
+    char *sp = NULL;
+    for (char *t = strtok_r(l, ",", &sp); t && k->n < KBD_MAX; t = strtok_r(NULL, ",", &sp)) {
+        str_trim(t);
+        if (*t) str_copy(k->lay[k->n++], sizeof k->lay[0], t);
+    }
+    const char *v = variants ? variants : "";
+    for (int i = 0; i < KBD_MAX; i++) {                 /* positional: empty entries are allowed */
+        const char *c = strchr(v, ',');
+        size_t len = c ? (size_t)(c - v) : strlen(v);
+        if (len >= sizeof k->var[0]) len = sizeof k->var[0] - 1;
+        memcpy(k->var[i], v, len);
+        k->var[i][len] = 0;
+        str_trim(k->var[i]);
+        if (!c) break;
+        v = c + 1;
+    }
+}
+
+static void kbd_join(const KbdSet *k, char *lay, size_t ln, char *var, size_t vn)
+{
+    lay[0] = var[0] = 0;
+    bool anyvar = false;
+    for (int i = 0; i < k->n; i++) {
+        size_t l = strlen(lay), v = strlen(var);
+        snprintf(lay + l, ln - l, "%s%s", i ? "," : "", k->lay[i]);
+        snprintf(var + v, vn - v, "%s%s", i ? "," : "", k->var[i]);
+        if (k->var[i][0]) anyvar = true;
+    }
+    if (!anyvar) var[0] = 0;
+}
+
+static const char *kbd_label(const char *code)
+{
+    for (int i = 0; i < KBD_NPRESETS; i++)
+        if (!strcmp(code, kbd_presets[i].code)) return T(kbd_presets[i].en, kbd_presets[i].ar);
+    return code;
+}
+
+static void kbd_parse_query(const char *out)
+{
+    char lay[160] = "", var[160] = "", opt[320] = "";
+    char buf[1024];
+    str_copy(buf, sizeof buf, out);
+    char *sp = NULL;
+    for (char *line = strtok_r(buf, "\n", &sp); line; line = strtok_r(NULL, "\n", &sp)) {
+        char *v = strchr(line, ':');
+        if (!v) continue;
+        *v++ = 0;
+        str_trim(line);
+        str_trim(v);
+        if (!strcmp(line, "layout")) str_copy(lay, sizeof lay, v);
+        else if (!strcmp(line, "variant")) str_copy(var, sizeof var, v);
+        else if (!strcmp(line, "options")) str_copy(opt, sizeof opt, v);
+    }
+    if (lay[0]) {
+        str_copy(kbd_layout, sizeof kbd_layout, lay);
+        str_copy(kbd_variant, sizeof kbd_variant, var);
+        str_copy(kbd_opts, sizeof kbd_opts, opt);
+        kbd_known = true;
+    }
+}
+
+static void kbd_query_async(RunCb cb)
+{
+    char *argv[] = { "setxkbmap", "-query", NULL };
+    if (!run_async(argv, cb, NULL)) LOGW("keyboard: could not run setxkbmap -query");
+}
+
+static void kbd_refresh_cb(const char *out, void *ud) { (void)ud; kbd_parse_query(out); }
+
+/* setxkbmap -layout L [-variant V] -option "" -option O...  Existing options are kept; when more
+ * than one layout results and no group toggle is set, kbd_options (Alt+Shift) is added. */
+static bool kbd_apply_set(const KbdSet *k, bool persist);
+
+static void kbd_apply_done(const char *out, void *ud)
+{
+    (void)ud;
+    if (strncmp(out, "rc=0", 4)) {
+        const char *msg = strchr(out, '\n');
+        LOGW("keyboard: setxkbmap failed: %s", out);
+        toast_message(T("Could not change the keyboard layout", "تعذر تغيير لغة لوحة المفاتيح"), msg ? msg + 1 : out);
+        return;
+    }
+    kbd_query_async(kbd_refresh_cb);
+}
+
+static char kbd_persist_buf[160];
+static void kbd_apply_done_persist(const char *out, void *ud)
+{
+    kbd_apply_done(out, ud);
+    if (!strncmp(out, "rc=0", 4)) {
+        const char *v[1] = { kbd_persist_buf };
+        if (!config_update("kbd_layouts", v, 1)) LOGW("keyboard: could not save kbd_layouts");
+    }
+}
+
+static bool kbd_apply_set(const KbdSet *k, bool persist)
+{
+    if (k->n < 1) return false;
+    char lay[160], var[160];
+    kbd_join(k, lay, sizeof lay, var, sizeof var);
+
+    char optbuf[320];
+    str_copy(optbuf, sizeof optbuf, kbd_opts);
+    if (k->n > 1 && !strstr(optbuf, "grp:") && cfg.kbd_options[0]) {
+        size_t l = strlen(optbuf);
+        snprintf(optbuf + l, sizeof optbuf - l, "%s%s", l ? "," : "", cfg.kbd_options);
+    }
+    char *argv[40];
+    int a = 0;
+    argv[a++] = "sh";
+    argv[a++] = "-c";
+    argv[a++] = "out=$(\"$@\" 2>&1); echo \"rc=$?\"; echo \"$out\"";
+    argv[a++] = "sh";
+    argv[a++] = "setxkbmap";
+    argv[a++] = "-layout";
+    argv[a++] = lay;
+    if (var[0]) { argv[a++] = "-variant"; argv[a++] = var; }
+    argv[a++] = "-option";
+    argv[a++] = "";
+    char *sp = NULL;
+    for (char *t = strtok_r(optbuf, ",", &sp); t && a < 36; t = strtok_r(NULL, ",", &sp)) {
+        str_trim(t);
+        if (!*t) continue;
+        argv[a++] = "-option";
+        argv[a++] = t;
+    }
+    argv[a] = NULL;
+    LOGI("keyboard: applying layouts %s%s%s", lay, var[0] ? " variants " : "", var);
+    if (persist) {
+        str_copy(kbd_persist_buf, sizeof kbd_persist_buf, lay);
+        return run_async(argv, kbd_apply_done_persist, kbd_persist_buf);
+    }
+    return run_async(argv, kbd_apply_done, NULL);
+}
+
+static void kbd_add(int preset)
+{
+    if (preset < 0 || preset >= KBD_NPRESETS || !kbd_known) return;
+    KbdSet k;
+    kbd_split(kbd_layout, kbd_variant, &k);
+    if (k.n >= KBD_MAX) return;
+    for (int i = 0; i < k.n; i++) if (!strcmp(k.lay[i], kbd_presets[preset].code)) return;
+    str_copy(k.lay[k.n], sizeof k.lay[0], kbd_presets[preset].code);
+    k.var[k.n][0] = 0;
+    k.n++;
+    kbd_apply_set(&k, true);
+}
+
+static void kbd_remove(int idx)
+{
+    KbdSet k;
+    kbd_split(kbd_layout, kbd_variant, &k);
+    if (!kbd_known || k.n < 2 || idx < 0 || idx >= k.n) return;
+    for (int i = idx; i < k.n - 1; i++) {
+        memcpy(k.lay[i], k.lay[i + 1], sizeof k.lay[0]);
+        memcpy(k.var[i], k.var[i + 1], sizeof k.var[0]);
+    }
+    k.n--;
+    kbd_apply_set(&k, true);
+}
+
+/* panel.conf: kbd_layouts = us,ara  is applied at start and on reload, when it differs from X */
+static void kbd_boot_cb(const char *out, void *ud)
+{
+    (void)ud;
+    kbd_parse_query(out);
+    if (!cfg.kbd_layouts[0]) return;
+    KbdSet want;
+    kbd_split(cfg.kbd_layouts, "", &want);
+    char wl[160], wv[160];
+    kbd_join(&want, wl, sizeof wl, wv, sizeof wv);
+    if (want.n < 1 || (kbd_known && !strcmp(kbd_layout, wl))) return;
+    kbd_apply_set(&want, false);
+}
+
+static void kbd_boot(void) { kbd_query_async(kbd_boot_cb); }
+
 /* ----------------------------------------------- cached indicators */
 
 static BatteryInfo g_bat;
@@ -872,7 +1098,7 @@ static bool in_csv(const char *csv, const char *name)
  *  Panels: geometry, drawing
  * ====================================================================== */
 
-typedef enum { R_NONE, R_START, R_WS, R_TASK, R_LAUNCH, R_TRAYTOG, R_SNI, R_KBD, R_VOL, R_NET, R_BAT, R_NOTIF, R_CLOCK } RKind;
+typedef enum { R_NONE, R_START, R_WS, R_TASK, R_LAUNCH, R_TRAYTOG, R_SNI, R_KBD, R_VOL, R_NET, R_BAT, R_NOTIF, R_CLOCK, R_POWER } RKind;
 typedef struct { int x, y, w, h; RKind kind; int arg; Window win; } PRegion;
 
 #define MAX_REGIONS 160
@@ -1058,6 +1284,15 @@ static void panel_draw(Panel *p)
         }
 
         /* ---- right side, laid out from the edge inwards ---- */
+        if (cfg.power_button) {   /* power menu: lock, suspend, log out, restart, shut down */
+            int w = PX(30);
+            int cx = right - w;
+            bool hv = p->hover == p->nreg;
+            reg_add(p, cx, by, w, bh, R_POWER, 0, 0);
+            if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, cx, by, w, bh, PX(6)); cairo_fill(cr); }
+            glyph_power(cr, cx + PX(5), cy - PX(10), PX(20), hv ? th.danger : th.fg);
+            right = cx - gap;
+        }
         {
             char tm[48], dt[48];
             clock_strings(tm, sizeof tm, dt, sizeof dt);
@@ -1125,8 +1360,8 @@ static void panel_draw(Panel *p)
             glyph_speaker(cr, cx + PX(5), cy - PX(10), PX(20), th.fg, vol_get()->pct, vol_get()->muted);
             right = cx - gap;
         }
-        if (kbd_ngroups > 1) {
-            const char *code = kbd_code[kbd_group & 3];
+        if (kbd_ngroups > 0 || xkb_event >= 0) {   /* always visible: with one layout a click opens the layout menu */
+            const char *code = kbd_ngroups > 0 ? kbd_code[kbd_group & 3] : "--";
             int w = (int)text_w(code, PX(11), true) + PX(14);
             int cx = right - w;
             bool hv = p->hover == p->nreg;
@@ -1546,7 +1781,7 @@ static void tray_init(void)
 typedef enum { PK_NONE, PK_MENU, PK_CALENDAR, PK_VOLUME, PK_NOTIFS } PopKind;
 typedef enum {
     M_NONE, M_ACTIVATE, M_MINIMIZE, M_MAXIMIZE, M_CLOSE, M_MOVE_WS, M_PIN, M_UNPIN, M_LAUNCH,
-    M_POS_TOP, M_POS_BOTTOM, M_AUTOHIDE, M_DND, M_RELOAD, M_TRAY_HIDE, M_TRAY_SNI_HIDE, M_TRAY_EXPAND, M_LOGOUT, M_KBD_SET
+    M_POS_TOP, M_POS_BOTTOM, M_AUTOHIDE, M_DND, M_RELOAD, M_TRAY_HIDE, M_TRAY_SNI_HIDE, M_TRAY_EXPAND, M_LOGOUT, M_KBD_SET, M_KBD_ADD, M_KBD_DEL, M_POWER, M_POWER_YES, M_KBD_SETTINGS
 } MenuId;
 typedef struct { char label[96]; int id, arg; bool sep, check, disabled; } MenuItem;
 
@@ -2346,6 +2581,84 @@ static void set_dnd(bool on)
     mark_dirty();
 }
 
+/* ---- power: lock, suspend, log out, restart, shut down ---- */
+
+static int pwr_ax, pwr_ay;           /* where the power menu was opened (the confirmation reuses it) */
+
+static const char *power_label(PowerAction a)
+{
+    switch (a) {
+    case PWR_LOCK:     return T("Lock screen", "قفل الشاشة");
+    case PWR_SUSPEND:  return T("Suspend", "سكون");
+    case PWR_LOGOUT:   return T("Log out", "تسجيل الخروج");
+    case PWR_RESTART:  return T("Restart", "إعادة التشغيل");
+    case PWR_SHUTDOWN: return T("Shut down", "إيقاف التشغيل");
+    default:           return "?";
+    }
+}
+
+static void power_done_cb(PowerAction a, bool ok, const char *msg)
+{
+    if (ok) return;
+    char title[128];
+    snprintf(title, sizeof title, "%s: %s", T("Could not complete", "تعذر تنفيذ"), power_label(a));
+    toast_message(title, msg && msg[0] ? msg : T("The command failed", "فشل الأمر"));
+}
+
+static void power_suspend_later(void *ud)
+{
+    (void)ud;
+    char err[200];
+    if (!power_do(&cfg, PWR_SUSPEND, power_done_cb, err, sizeof err)) toast_message(T("Suspend", "سكون"), err);
+}
+
+static void power_run(PowerAction a)
+{
+    char err[200], tmp[256];
+    if (a == PWR_SUSPEND && cfg.lock_on_suspend && power_command(&cfg, PWR_LOCK, tmp, sizeof tmp)) {
+        /* lock first, then suspend, so the screen is locked when the computer wakes up */
+        if (power_do(&cfg, PWR_LOCK, NULL, err, sizeof err)) { timer_add(700, power_suspend_later, NULL); return; }
+    }
+    if (!power_do(&cfg, a, power_done_cb, err, sizeof err))
+        toast_message(power_label(a), err);
+}
+
+static bool power_needs_confirm(PowerAction a)
+{
+    return cfg.confirm_power && (a == PWR_LOGOUT || a == PWR_RESTART || a == PWR_SHUTDOWN);
+}
+
+static void menu_for_power_confirm(PowerAction a)
+{
+    char q[160], yes[128];
+    switch (a) {
+    case PWR_LOGOUT:   snprintf(q, sizeof q, "%s", T("Log out of this session?", "تسجيل الخروج من الجلسة؟")); break;
+    case PWR_RESTART:  snprintf(q, sizeof q, "%s", T("Restart the computer?", "إعادة تشغيل الجهاز؟")); break;
+    default:           snprintf(q, sizeof q, "%s", T("Shut down the computer?", "إيقاف تشغيل الجهاز؟")); break;
+    }
+    snprintf(yes, sizeof yes, "%s", power_label(a));
+    menu_reset();
+    menu_add(q, M_NONE, 0, false, true);
+    menu_sep();
+    menu_add(yes, M_POWER_YES, (int)a, false, false);
+    menu_add(T("Cancel", "إلغاء"), M_NONE, 0, false, false);
+    menu_show(pwr_ax, pwr_ay);
+}
+
+static void menu_for_power(int px, int py)
+{
+    pwr_ax = px;
+    pwr_ay = py;
+    menu_reset();
+    menu_add(power_label(PWR_LOCK), M_POWER, PWR_LOCK, false, false);
+    menu_add(power_label(PWR_SUSPEND), M_POWER, PWR_SUSPEND, false, false);
+    menu_sep();
+    menu_add(power_label(PWR_LOGOUT), M_POWER, PWR_LOGOUT, false, false);
+    menu_add(power_label(PWR_RESTART), M_POWER, PWR_RESTART, false, false);
+    menu_add(power_label(PWR_SHUTDOWN), M_POWER, PWR_SHUTDOWN, false, false);
+    menu_show(px, py);
+}
+
 static void menu_activate(int id, int arg, Window tw, int ti)
 {
     (void)ti;
@@ -2371,6 +2684,18 @@ static void menu_activate(int id, int arg, Window tw, int ti)
     }
     case M_TRAY_EXPAND: stt.tray_expanded = !stt.tray_expanded; save_state(); mark_dirty(); break;
     case M_KBD_SET: kbd_set(arg); break;
+    case M_KBD_SETTINGS: spawn_shell("nema-keyboard"); break;
+    case M_KBD_ADD: kbd_add(arg); break;
+    case M_KBD_DEL: kbd_remove(arg); break;
+    case M_POWER:
+        if (arg >= 0 && arg < PWR__COUNT) {
+            if (power_needs_confirm((PowerAction)arg)) menu_for_power_confirm((PowerAction)arg);
+            else power_run((PowerAction)arg);
+        }
+        break;
+    case M_POWER_YES:
+        if (arg >= 0 && arg < PWR__COUNT) power_run((PowerAction)arg);
+        break;
     case M_LOGOUT:
         if (cmd_exists(cfg.session_cmd)) spawn_shell(cfg.session_cmd);
         else toast_message(T("Nema Session was not found", "لم يتم العثور على Nema Session"), cfg.session_cmd);
@@ -2420,6 +2745,36 @@ static void menu_for_kbd(int rx, int ry)
 {
     menu_reset();
     for (int i = 0; i < kbd_ngroups; i++) menu_add(kbd_name[i][0] ? kbd_name[i] : kbd_code[i], M_KBD_SET, i, i == kbd_group, false);
+    if (!kbd_ngroups) menu_add(T("No keyboard layout found", "لا توجد لغة لوحة مفاتيح"), M_NONE, 0, false, true);
+    KbdSet k;
+    kbd_split(kbd_layout, kbd_variant, &k);
+    if (kbd_known && k.n > 0) {
+        if (k.n < KBD_MAX) {
+            menu_sep();
+            int shown = 0;
+            for (int i = 0; i < KBD_NPRESETS && shown < 9; i++) {
+                bool have = false;
+                for (int j = 0; j < k.n; j++) if (!strcmp(k.lay[j], kbd_presets[i].code)) have = true;
+                if (have) continue;
+                char l[128];
+                snprintf(l, sizeof l, "%s %s", T("Add", "إضافة"), T(kbd_presets[i].en, kbd_presets[i].ar));
+                menu_add(l, M_KBD_ADD, i, false, false);
+                shown++;
+            }
+        }
+        if (k.n > 1) {
+            menu_sep();
+            for (int i = 0; i < k.n; i++) {
+                char l[128];
+                snprintf(l, sizeof l, "%s %s", T("Remove", "حذف"), kbd_label(k.lay[i]));
+                menu_add(l, M_KBD_DEL, i, false, false);
+            }
+        }
+    }
+    if (cmd_exists("nema-keyboard")) {
+        menu_sep();
+        menu_add(T("Keyboard settings…", "إعدادات لوحة المفاتيح…"), M_KBD_SETTINGS, 0, false, false);
+    }
     menu_show(rx, ry);
 }
 
@@ -2508,7 +2863,7 @@ static void panel_press(Panel *p, XButtonEvent *e)
         if (b >= 1 && b <= 3) sni_click(r->arg, b, e->x_root, e->y_root);
         break;
     case R_KBD:
-        if (b == 1) kbd_next();
+        if (b == 1) { if (kbd_ngroups > 1) kbd_next(); else menu_for_kbd(e->x_root, e->y_root); }
         else if (b == 3) menu_for_kbd(e->x_root, e->y_root);
         else if (b == 4) kbd_prev();
         else if (b == 5) kbd_next();
@@ -2539,6 +2894,9 @@ static void panel_press(Panel *p, XButtonEvent *e)
         break;
     case R_CLOCK:
         if (b == 1) calendar_open(p, r);
+        break;
+    case R_POWER:
+        if (b == 1 || b == 3) menu_for_power(p->wx + r->x, cfg.position == 1 ? p->wy : p->wy + p->h);
         break;
     default:
         if (b == 3) menu_for_panel(e->x_root, e->y_root);
@@ -2829,7 +3187,7 @@ static void handle_event(XEvent *ev)
         if (xkb_event >= 0 && ev->type == xkb_event) {
             XkbEvent *xe = (XkbEvent *)ev;
             if (xe->any.xkb_type == XkbStateNotify) { kbd_group = xe->state.group; mark_dirty(); }
-            else kbd_reload();
+            else { kbd_reload(); kbd_query_async(kbd_refresh_cb); }
         }
         break;
     }
@@ -2879,6 +3237,7 @@ static void config_reload(const char *why)
     cfg = nc;
     apply_config();
     grab_keys();
+    kbd_boot();
     if (w > 0) toast_message(T("Settings loaded with warnings", "تم تحميل الإعدادات مع تحذيرات"), T("See ~/.local/state/nema/panel.log", "راجع ~/.local/state/nema/panel.log"));
 }
 
@@ -2949,8 +3308,43 @@ static void ipc_command(char *line, char *reply, size_t n)
     } else if (!strcmp(line, "kbd-next")) { kbd_next(); snprintf(reply, n, "ok\n"); }
     else if (!strcmp(line, "kbd-prev")) { kbd_prev(); snprintf(reply, n, "ok\n"); }
     else if (!strcmp(line, "kbd-set")) { kbd_set(atoi(arg)); snprintf(reply, n, "ok\n"); }
+    else if (!strcmp(line, "kbd-add")) {
+        int found = -1;
+        for (int i = 0; i < KBD_NPRESETS; i++) if (!strcmp(arg, kbd_presets[i].code)) found = i;
+        if (found < 0) snprintf(reply, n, "error: unknown layout code (e.g. ara, fr, de, ru)\n");
+        else if (!kbd_known) snprintf(reply, n, "error: the current layouts are not known yet, try again\n");
+        else { kbd_add(found); snprintf(reply, n, "ok\n"); }
+    }
+    else if (!strcmp(line, "kbd-layouts")) {
+        KbdSet k;
+        kbd_split(arg, "", &k);
+        if (k.n < 1) snprintf(reply, n, "error: usage: kbd-layouts us,ara\n");
+        else { kbd_apply_set(&k, true); snprintf(reply, n, "ok\n"); }
+    }
+    else if (!strcmp(line, "power")) {
+        PowerAction a;
+        if (!power_parse(arg, &a)) snprintf(reply, n, "error: usage: power lock|suspend|logout|restart|shutdown\n");
+        else { power_run(a); snprintf(reply, n, "ok\n"); }
+    }
+    else if (!strcmp(line, "info")) {
+        size_t o = (size_t)snprintf(reply, n, "ok layouts=%s variants=%s options=%s", kbd_layout, kbd_variant, kbd_opts);
+        if (npanels > 0 && o < n) {
+            static const struct { RKind k; const char *name; } names[] = {
+                { R_START, "start" }, { R_KBD, "kbd" }, { R_VOL, "vol" }, { R_POWER, "power" }, { R_CLOCK, "clock" }, { R_NOTIF, "notif" } };
+            for (int i = 0; i < panels[0].nreg; i++)
+                for (int j = 0; j < COUNT(names); j++)
+                    if (panels[0].reg[i].kind == names[j].k && o < n)
+                        o += (size_t)snprintf(reply + o, n - o, " %s=%d,%d,%d,%d", names[j].name,
+                                              panels[0].wx + panels[0].reg[i].x, panels[0].wy + panels[0].reg[i].y,
+                                              panels[0].reg[i].w, panels[0].reg[i].h);
+        }
+        if (pop.kind == PK_MENU && o < n)
+            o += (size_t)snprintf(reply + o, n - o, " menu=%d,%d,%d,%d items=%d", pop.x, pop.y, pop.w, pop.h, pop.nitems);
+        else if (o < n) o += (size_t)snprintf(reply + o, n - o, " menu=none");
+        if (o < n) snprintf(reply + o, n - o, "\n");
+    }
     else if (!strcmp(line, "quit")) { ev_quit = true; snprintf(reply, n, "ok\n"); }
-    else snprintf(reply, n, "error: unknown command (reload, toggle-start, dnd [on|off], notify S | B, clear, workspace N, status, quit)\n");
+    else snprintf(reply, n, "error: unknown command (reload, toggle-start, dnd [on|off], notify S | B, clear, workspace N, status, info, power ACTION, kbd-add CODE, kbd-layouts LIST, quit)\n");
 }
 
 typedef struct { bool used; int fd; char buf[512]; size_t len; int tid; } IpcClient;
@@ -3030,7 +3424,7 @@ static bool ipc_init(void)
 
 static int ctl_main(int argc, char **argv)
 {
-    if (argc < 1) { fprintf(stderr, "usage: nema-panel ctl <reload|toggle-start|dnd [on|off]|notify S | B|clear|workspace N|status|quit>\n"); return 2; }
+    if (argc < 1) { fprintf(stderr, "usage: nema-panel ctl <reload|toggle-start|dnd [on|off]|notify S | B|clear|workspace N|status|info|power ACTION|kbd-next|kbd-prev|kbd-set N|kbd-add CODE|kbd-layouts LIST|quit>\n"); return 2; }
     char line[512] = "";
     for (int i = 0; i < argc; i++) {
         if (i) strncat(line, " ", sizeof line - strlen(line) - 1);
@@ -3126,7 +3520,9 @@ static void usage(void)
 {
     puts("Nema Panel " NEMA_VERSION "\n"
          "usage: nema-panel [options]\n"
-         "       nema-panel ctl <command>      (reload, toggle-start, dnd [on|off], notify S | B, clear, workspace N, status, quit)\n"
+         "       nema-panel ctl <command>      (reload, toggle-start, dnd [on|off], notify S | B, clear, workspace N, status, info,\n"
+         "                                     power lock|suspend|logout|restart|shutdown, kbd-next, kbd-prev, kbd-set N,\n"
+         "                                     kbd-add CODE, kbd-layouts us,ara, quit)\n"
          "options:\n"
          "  -v, --verbose       log debug output to stderr too\n"
          "      --no-supervisor run without the crash-restart supervisor\n"
@@ -3189,6 +3585,7 @@ int main(int argc, char **argv)
     panels_sync();
     tray_init();
     kbd_init();
+    kbd_boot();
     vol_init(vol_changed_cb);
     nbus_init(cfg.enable_notifications, cfg.enable_sni);
     desktops_update();

@@ -17,7 +17,7 @@ endif
 
 PREFIX  ?= /usr/local
 SYSCONFDIR ?= /etc
-OBJS    := main.o util.o config.o icons.o sysinfo.o dbus.o
+OBJS    := main.o util.o config.o icons.o sysinfo.o dbus.o power.o
 
 nema-panel: $(OBJS)
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)

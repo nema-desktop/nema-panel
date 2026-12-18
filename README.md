@@ -33,3 +33,11 @@
   of the Nema session, so it starts by itself at login. It declares `X-Nema-Provides=taskbar;tray;
   notifications;volume`, which makes the session switch off IceWM's taskbar and skip the fallback
   notification daemon and volume icon.
+
+## Power button and keyboard layouts (1.0.1)
+- **Power button** (⏻, far right): Lock, Suspend, Log out, Restart, Shut down. Log out / Restart / Shut down ask for
+  confirmation (`confirm_power = false` turns it off); Suspend locks the screen first (`lock_on_suspend`).
+  A failing command is reported on screen. `nema-panel ctl power lock|suspend|logout|restart|shutdown` does the same from a script.
+- **Layout indicator** is always visible. Click switches (or opens the menu when there is only one layout); right click
+  opens the menu: switch, **Add** a language, **Remove** one. The list is saved as `kbd_layouts` in panel.conf and
+  re-applied at every start. No helper package is needed.
