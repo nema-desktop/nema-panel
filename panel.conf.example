@@ -13,7 +13,7 @@ theme           = nema          # nema | dark | light | nord
 
 start_command   = nema-start
 start_label     = Nema
-session_command = nema-session --logout   # يُستخدم لتسجيل الخروج إن وُجد، وإلا loginctl
+session_command = nema-session -y logout   # يُستخدم لتسجيل الخروج إن وُجد، وإلا loginctl
 
 all_workspaces  = false         # عرض نوافذ كل المساحات في الشريط
 max_button_width = 200
@@ -41,7 +41,7 @@ confirm_power   = true          # سؤال تأكيد قبل logout / restart / 
 lock_on_suspend = true          # قفل الشاشة قبل التعليق
 # lock_command     = i3lock -c 1b2430
 # suspend_command  = systemctl suspend
-# logout_command   = nema-session --logout
+# logout_command   = nema-session -y logout
 # restart_command  = systemctl reboot
 # shutdown_command = systemctl poweroff
 

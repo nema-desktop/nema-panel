@@ -7,12 +7,14 @@
 # Website           : https://helwan-linux.github.io/helwanlinux/
 # E-mail            : helwanlinux@gmail.com
 
-pkgname=nema-panel-git
+pkgname=nema-panel
 _pkgname=nema-panel
 pkgver=1.0.0
 pkgrel=1
 
 pkgdesc='Lightweight X11 panel for Nema Desktop: taskbar, workspaces, XEmbed/SNI tray, notifications'
+conflicts=('nema-panel-git')
+replaces=('nema-panel-git')
 
 arch=('x86_64' 'aarch64')
 
@@ -28,7 +30,6 @@ depends=(
 )
 
 makedepends=(
-  'git'
   'pkgconf'
 )
 

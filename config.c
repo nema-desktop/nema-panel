@@ -32,7 +32,7 @@ void config_defaults(Config *c)
     str_copy(c->theme, sizeof c->theme, "nema");
     str_copy(c->start_cmd, sizeof c->start_cmd, "nema-start");
     str_copy(c->start_label, sizeof c->start_label, "Nema");
-    str_copy(c->session_cmd, sizeof c->session_cmd, "nema-session --logout");
+    str_copy(c->session_cmd, sizeof c->session_cmd, "nema-session -y logout");
     c->confirm_power = true;
     c->lock_on_suspend = true;
     c->power_button = true;
