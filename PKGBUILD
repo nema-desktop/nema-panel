@@ -9,7 +9,7 @@
 
 pkgname=nema-panel
 _pkgname=nema-panel
-pkgver=1.0.0
+pkgver=1.0.3
 pkgrel=1
 
 pkgdesc='Lightweight X11 panel for Nema Desktop: taskbar, workspaces, XEmbed/SNI tray, notifications'

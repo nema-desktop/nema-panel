@@ -1,9 +1,11 @@
 #!/bin/bash
-export HOME=/home/tester XDG_RUNTIME_DIR=/home/tester/run DISPLAY=:99
-T=/home/tester/tests; OUT=$T/out
-pkill -u tester Xvfb pulseaudio nema-panel i3lock 2>/dev/null; sleep 0.5
+[ "${NEMA_E2E:-}" = 1 ] || { echo "set NEMA_E2E=1: this test kills Xvfb, pulseaudio and i3lock of the current user; use a disposable account"; exit 2; }
+SRC=$(cd "$(dirname "$0")/.." && pwd)
+export HOME=$(mktemp -d /tmp/nema-e2e.XXXXXX) DISPLAY=:99
+export XDG_RUNTIME_DIR=$HOME/run
+T=$HOME/tests; OUT=$T/out
 rm -rf $OUT $HOME/run $HOME/.config/nema $HOME/.local/state/nema; mkdir -p $OUT $HOME/run $HOME/.config/nema $T/fakebin; chmod 700 $HOME/run
-PANEL=/home/tester/src/nema-panel
+PANEL=$SRC/nema-panel
 pass=0; fail=0
 ok(){ echo "PASS  $1"; pass=$((pass+1)); }
 ko(){ echo "FAIL  $1  ($2)"; fail=$((fail+1)); }
@@ -110,10 +112,10 @@ ctl kbd | tee $OUT/kbd0 | sed 's/^/   /'
 chk "indicator shows current layout EN (group 0)" "grep -q 'group=0 code=EN' $OUT/kbd0"
 click kbd 1; chk "left-click switches EN -> AR" "ctl kbd | grep -q 'group=1 code=AR'"; shot kbd_ar
 click kbd 1; chk "left-click switches AR -> EN" "ctl kbd | grep -q 'group=0 code=EN'"
-/home/tester/tests/xt Super_L+space; sleep 0.5; chk "Super+Space shortcut switches layout" "ctl kbd | grep -q 'group=1'"
-/home/tester/tests/xt Super_L+space; sleep 0.5; chk "Super+Space switches back" "ctl kbd | grep -q 'group=0'"
-/home/tester/tests/xt Alt_L+Shift_L; sleep 0.5; chk "Alt+Shift (XKB option grp:alt_shift_toggle) switches layout" "ctl kbd | grep -q 'group=1'"
-/home/tester/tests/xt Alt_L+Shift_L; sleep 0.5
+$HOME/tests/xt Super_L+space; sleep 0.5; chk "Super+Space shortcut switches layout" "ctl kbd | grep -q 'group=1'"
+$HOME/tests/xt Super_L+space; sleep 0.5; chk "Super+Space switches back" "ctl kbd | grep -q 'group=0'"
+$HOME/tests/xt Alt_L+Shift_L; sleep 0.5; chk "Alt+Shift (XKB option grp:alt_shift_toggle) switches layout" "ctl kbd | grep -q 'group=1'"
+$HOME/tests/xt Alt_L+Shift_L; sleep 0.5
 click kbd 4; chk "wheel up changes layout" "ctl kbd | grep -q 'group=1'"; click kbd 5; chk "wheel down changes layout back" "ctl kbd | grep -q 'group=0'"
 click kbd 3; shot kbd_menu; read PX PY PW PH SC <<<"$(pop)"; chk "right-click opens the layout list" "[ -n \"$PX\" ]"
 popclick $((4+28+14)) 40
@@ -137,16 +139,16 @@ click power 1; shot power_menu
 chk "power button opens a menu" "[ \"\$(ctl popup)\" != closed ]"
 popclick 18 60
 sleep 1.2
-chk "Lock: a real screen locker process (i3lock) is running" "pgrep -u tester -x i3lock"
+chk "Lock: a real screen locker process (i3lock) is running" "pgrep -u "$(id -un)" -x i3lock"
 LW=$(xwininfo -root -tree | grep -c '1280x720+0+0' ); chk "Lock: a full-screen window covers the display" "xwininfo -root -tree | grep -q '1280x720+0+0.*1280x720+0+0\|(has no name)  *1280x720' || xwininfo -root -tree | grep -E '1280x720\+0\+0' | grep -vq 'Xvfb'"
 shot locked
-pkill -u tester -x i3lock; sleep 0.5; chk "unlocking (locker exits) leaves the panel alive" "kill -0 $PP"
+pkill -u "$(id -un)" -x i3lock; sleep 0.5; chk "unlocking (locker exits) leaves the panel alive" "kill -0 $PP"
 # --- SUSPEND  (locks first, then asks systemd)
 : > $OUT/sys.log
 click power 1; popclick 46 60; sleep 2.5
-chk "Suspend: screen locked before sleeping" "pgrep -u tester -x i3lock"
+chk "Suspend: screen locked before sleeping" "pgrep -u "$(id -un)" -x i3lock"
 chk "Suspend: 'systemctl suspend' executed" "grep -qx 'systemctl suspend' $OUT/sys.log"
-pkill -u tester -x i3lock; sleep 0.3
+pkill -u "$(id -un)" -x i3lock; sleep 0.3
 ctl simulate-resume | sed 's/^/   /'; sleep 0.5; chk "Resume: panel handles wake-up (simulated) and keeps running" "kill -0 $PP && ctl status | grep -q '^ok'"
 # --- LOGOUT with confirmation: cancel first
 : > $OUT/sys.log
@@ -171,7 +173,7 @@ chk "Shutdown: confirmed -> 'systemctl poweroff' executed" "grep -qx 'systemctl 
 popclick $(awk "BEGIN{print int($PH/$SC-4-14)}") 40; popclick 18 40; sleep 1; chk "Right-click panel menu 'Log out…' works too" "grep -q 'loginctl terminate-session' $OUT/sys.log"
 # --- scripted path, every action
 : > $OUT/sys.log
-for a in suspend logout restart shutdown; do ctl power $a | sed 's/^/   /'; done; sleep 3; pkill -u tester -x i3lock
+for a in suspend logout restart shutdown; do ctl power $a | sed 's/^/   /'; done; sleep 3; pkill -u "$(id -un)" -x i3lock
 chk "ctl power: all four system actions reached systemd/logind" "grep -c . $OUT/sys.log | grep -q '^4$'"
 # --- failure is reported to the user, not swallowed
 touch $OUT/fail; : > $OUT/panel.out
@@ -183,4 +185,4 @@ sed -i '/^lock_command/d' $HOME/.config/nema/panel.conf; echo "shutdown_command 
 ctl power shutdown >/dev/null; sleep 1; chk "shutdown_command override from panel.conf is honoured" "[ -f $OUT/custom_shutdown ]"
 
 echo; echo "=== summary: $pass passed, $fail failed"
-kill $PP 2>/dev/null; pkill -u tester pulseaudio; pkill -u tester Xvfb
+kill $PP 2>/dev/null; pkill -u "$(id -un)" pulseaudio; pkill -u "$(id -un)" Xvfb

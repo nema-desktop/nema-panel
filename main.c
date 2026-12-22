@@ -1918,7 +1918,7 @@ static void tray_init(void)
 typedef enum { PK_NONE, PK_MENU, PK_CALENDAR, PK_VOLUME, PK_NOTIFS, PK_KBD } PopKind;
 typedef enum {
     M_NONE, M_ACTIVATE, M_MINIMIZE, M_MAXIMIZE, M_CLOSE, M_MOVE_WS, M_PIN, M_UNPIN, M_LAUNCH,
-    M_POS_TOP, M_POS_BOTTOM, M_AUTOHIDE, M_DND, M_RELOAD, M_TRAY_HIDE, M_TRAY_SNI_HIDE, M_TRAY_EXPAND, M_LOGOUT, M_KBD_SET, M_KBD_ADDLANG, M_POWER, M_POWER_YES, M_KBD_SETTINGS
+    M_POS_TOP, M_POS_BOTTOM, M_AUTOHIDE, M_DND, M_RELOAD, M_TRAY_HIDE, M_TRAY_SNI_HIDE, M_TRAY_EXPAND, M_LOGOUT, M_KBD_SET, M_KBD_ADDLANG, M_POWER, M_POWER_YES, M_KBD_SETTINGS, M_SNI_ITEM, M_SNI_SUB
 } MenuId;
 typedef struct { char label[96]; int id, arg; bool sep, check, disabled; } MenuItem;
 
@@ -3266,6 +3266,37 @@ static void menu_for_power(int px, int py)
     menu_show(px, py);
 }
 
+/* The menu of an application indicator (dbusmenu): `parent` 0 is the top, a submenu replaces the list with a Back entry. */
+static int sni_mx, sni_my;
+
+static void sni_menu_show(int parent, int x, int y)
+{
+    DmNode nodes[64];
+    int n = sni_menu_children(parent, nodes, 64);
+    if (n <= 0) return;
+    sni_mx = x; sni_my = y;
+    menu_reset();
+    if (parent != 0) {
+        int up = 0;
+        sni_menu_parent(parent, &up);
+        menu_add(T("< Back", "< رجوع"), M_SNI_SUB, up, false, false);
+        menu_sep();
+    }
+    for (int i = 0; i < n; i++) {
+        if (nodes[i].sep) { menu_sep(); continue; }
+        if (nodes[i].has_sub) {
+            char lab[96];
+            snprintf(lab, sizeof lab, "%.90s  >", nodes[i].label);
+            menu_add(lab, M_SNI_SUB, nodes[i].id, false, !nodes[i].enabled);
+        } else {
+            menu_add(nodes[i].label, M_SNI_ITEM, nodes[i].id, nodes[i].checked, !nodes[i].enabled);
+        }
+    }
+    menu_show(x, y);
+}
+
+void panel_sni_menu(int x, int y) { sni_menu_show(0, x, y); }
+
 static void menu_activate(int id, int arg, Window tw, int ti)
 {
     (void)ti;
@@ -3290,6 +3321,8 @@ static void menu_activate(int id, int arg, Window tw, int ti)
         break;
     }
     case M_TRAY_EXPAND: stt.tray_expanded = !stt.tray_expanded; save_state(); mark_dirty(); break;
+    case M_SNI_ITEM: sni_menu_event(arg); break;
+    case M_SNI_SUB: sni_menu_show(arg, sni_mx, sni_my); break;
     case M_KBD_SET: kbd_set(arg); break;
     case M_KBD_SETTINGS: kbd_ui_open(1); break;
     case M_KBD_ADDLANG: kbd_ui_open(0); break;
@@ -3995,10 +4028,30 @@ static void ipc_command(char *line, char *reply, size_t n)
         if (pop.kind == PK_MENU && o < n)
             o += (size_t)snprintf(reply + o, n - o, " menu=%d,%d,%d,%d items=%d", pop.x, pop.y, pop.w, pop.h, pop.nitems);
         else if (o < n) o += (size_t)snprintf(reply + o, n - o, " menu=none");
+        if (pop.kind == PK_MENU && o < n) {
+            o += (size_t)snprintf(reply + o, n - o, " labels=");
+            for (int i = 0; i < pop.nitems && o < n; i++)
+                o += (size_t)snprintf(reply + o, n - o, "%s%s%s", i ? "|" : "", pop.items[i].sep ? "-" : pop.items[i].label,
+                                      pop.items[i].check ? "*" : "");
+        }
         if (o < n) snprintf(reply + o, n - o, "\n");
     }
+    else if (!strcmp(line, "sni-click")) {
+        int idx = 0, btn = 3;
+        if (sscanf(arg, "%d %d", &idx, &btn) >= 1 && sni_at(idx)) { sni_click(idx, btn, 200, 200); snprintf(reply, n, "ok\n"); }
+        else snprintf(reply, n, "error: usage: sni-click INDEX [BUTTON]\n");
+    }
+    else if (!strcmp(line, "menu-pick")) {
+        int i = atoi(arg);
+        if (pop.kind == PK_MENU && i >= 0 && i < pop.nitems && !pop.items[i].sep && !pop.items[i].disabled) {
+            MenuItem m = pop.items[i];
+            popup_close();
+            menu_activate(m.id, m.arg, None, -1);
+            snprintf(reply, n, "ok\n");
+        } else snprintf(reply, n, "error: no such menu entry\n");
+    }
     else if (!strcmp(line, "quit")) { ev_quit = true; snprintf(reply, n, "ok\n"); }
-    else snprintf(reply, n, "error: unknown command (reload, toggle-start, dnd [on|off], notify S | B, clear, workspace N, status, info, power ACTION, kbd-add CODE, kbd-remove N, kbd-search Q, kbd-option switch|caps V, kbd-repeat D R, kbd-ui [settings], kbd-layouts LIST, quit)\n");
+    else snprintf(reply, n, "error: unknown command (reload, toggle-start, dnd [on|off], sni-click I [B], menu-pick N, notify S | B, clear, workspace N, status, info, power ACTION, kbd-add CODE, kbd-remove N, kbd-search Q, kbd-option switch|caps V, kbd-repeat D R, kbd-ui [settings], kbd-layouts LIST, quit)\n");
 }
 
 typedef struct { bool used; int fd; char buf[512]; size_t len; int tid; } IpcClient;
@@ -4174,7 +4227,7 @@ static void usage(void)
 {
     puts("Nema Panel " NEMA_VERSION "\n"
          "usage: nema-panel [options]\n"
-         "       nema-panel ctl <command>      (reload, toggle-start, dnd [on|off], notify S | B, clear, workspace N, status, info,\n"
+         "       nema-panel ctl <command>      (reload, toggle-start, dnd [on|off], sni-click I [B], menu-pick N, notify S | B, clear, workspace N, status, info,\n"
          "                                     power lock|suspend|logout|restart|shutdown, kbd-next, kbd-prev, kbd-set N,\n"
          "                                     kbd-add CODE, kbd-layouts us,ara, quit)\n"
          "options:\n"

@@ -55,3 +55,10 @@
 - `nema-panel ctl kbd-search TEXT | kbd-add CODE[(VARIANT)] | kbd-remove N | kbd-option switch|caps VALUE | kbd-repeat DELAY RATE | kbd-ui [settings]`.
 - Fixed: a long stray diagonal line from the Nema button to the power button (a Cairo path left over from the last text was connected to the power icon).
 - Needs `setxkbmap` (`xorg-setxkbmap`) and `xkeyboard-config`.
+
+## Menus of application indicators (dbusmenu, 1.0.3)
+
+Right-click an indicator (StatusNotifier) that offers a `com.canonical.dbusmenu` menu: the panel reads the menu from the
+application, draws it, and sends the chosen entry back (submenus open with a Back entry, check marks, disabled and hidden
+entries are respected). Indicators without such a menu still get the plain `ContextMenu` call.
+Test: `PYTHON=python3.12 dbus-run-session -- tests/dbusmenu-test.sh ./nema-panel` (needs Xvfb and python3 with gi).

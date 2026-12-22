@@ -351,12 +351,13 @@ static void parse_props(FetchCtx *c, DBusMessage *m)
             dbus_message_iter_recurse(&ent, &v);
             int t = dbus_message_iter_get_arg_type(&v);
             const char *s = NULL;
-            if (t == 's') dbus_message_iter_get_basic(&v, &s);
-            if (!strcmp(k, "Id") && s) str_copy(it->id, sizeof it->id, s);
-            else if (!strcmp(k, "Title") && s) str_copy(it->title, sizeof it->title, s);
-            else if (!strcmp(k, "Status") && s) it->passive = !strcmp(s, "Passive");
-            else if (!strcmp(k, "IconName") && s) str_copy(it->icon_name, sizeof it->icon_name, s);
-            else if (!strcmp(k, "IconThemePath") && s) str_copy(it->theme_path, sizeof it->theme_path, s);
+            if (t == 's' || t == 'o') dbus_message_iter_get_basic(&v, &s);
+            if (!strcmp(k, "Menu") && t == 'o' && s) str_copy(it->menu_path, sizeof it->menu_path, s);
+            else if (!strcmp(k, "Id") && t == 's' && s) str_copy(it->id, sizeof it->id, s);
+            else if (!strcmp(k, "Title") && t == 's' && s) str_copy(it->title, sizeof it->title, s);
+            else if (!strcmp(k, "Status") && t == 's' && s) it->passive = !strcmp(s, "Passive");
+            else if (!strcmp(k, "IconName") && t == 's' && s) str_copy(it->icon_name, sizeof it->icon_name, s);
+            else if (!strcmp(k, "IconThemePath") && t == 's' && s) str_copy(it->theme_path, sizeof it->theme_path, s);
             else if (!strcmp(k, "ItemIsMenu") && t == 'b') {
                 dbus_bool_t b = 0;
                 dbus_message_iter_get_basic(&v, &b);
@@ -499,10 +500,234 @@ static void sni_register(const char *sender, const char *arg)
     panel_tray_changed();
 }
 
+#define ITEM_MENU_IFACE "com.canonical.dbusmenu"
+
+/* ------------------------------------------------------------ dbusmenu */
+
+#define DM_MAX 160
+static DmNode dm[DM_MAX];
+static int dm_n;
+static char dm_service[96], dm_path[128];
+
+static void dm_clean_label(char *dst, size_t n, const char *src)
+{
+    size_t o = 0;
+    for (; *src && o + 1 < n; src++) {              /* "_File" is a mnemonic, "__" is a real underscore */
+        if (*src == '_') {
+            if (src[1] != '_') continue;
+            src++;
+        }
+        dst[o++] = *src;
+    }
+    dst[o] = 0;
+}
+
+/* st is positioned inside a layout struct (i id, a{sv} properties, av children) */
+static void dm_parse(DIter *st, int parent, int depth)
+{
+    if (dm_n >= DM_MAX || depth > 6 || dbus_message_iter_get_arg_type(st) != 'i') return;
+    int mine = dm_n++;
+    DmNode *nd = &dm[mine];
+    memset(nd, 0, sizeof *nd);
+    nd->parent = parent;
+    nd->enabled = true;
+    bool visible = true, has_toggle = false;
+    int32_t id = 0, state = 0;
+    dbus_message_iter_get_basic(st, &id);
+    nd->id = id;
+    dbus_message_iter_next(st);
+    if (dbus_message_iter_get_arg_type(st) == 'a') {
+        DIter arr;
+        dbus_message_iter_recurse(st, &arr);
+        while (dbus_message_iter_get_arg_type(&arr) == 'e') {
+            DIter ent, v;
+            dbus_message_iter_recurse(&arr, &ent);
+            const char *k = NULL;
+            if (dbus_message_iter_get_arg_type(&ent) == 's') {
+                dbus_message_iter_get_basic(&ent, &k);
+                dbus_message_iter_next(&ent);
+            }
+            if (k && dbus_message_iter_get_arg_type(&ent) == 'v') {
+                dbus_message_iter_recurse(&ent, &v);
+                int t = dbus_message_iter_get_arg_type(&v);
+                if (t == 's') {
+                    const char *s = NULL;
+                    dbus_message_iter_get_basic(&v, &s);
+                    if (s && !strcmp(k, "label")) dm_clean_label(nd->label, sizeof nd->label, s);
+                    else if (s && !strcmp(k, "type")) nd->sep = !strcmp(s, "separator");
+                    else if (s && !strcmp(k, "toggle-type")) has_toggle = *s != 0;
+                } else if (t == 'b') {
+                    dbus_bool_t b = 0;
+                    dbus_message_iter_get_basic(&v, &b);
+                    if (!strcmp(k, "enabled")) nd->enabled = b != 0;
+                    else if (!strcmp(k, "visible")) visible = b != 0;
+                } else if (t == 'i' && !strcmp(k, "toggle-state")) {
+                    dbus_message_iter_get_basic(&v, &state);
+                }
+            }
+            dbus_message_iter_next(&arr);
+        }
+        dbus_message_iter_next(st);
+    }
+    nd->check = has_toggle;
+    nd->checked = has_toggle && state == 1;
+    if (!visible) nd->id = INT32_MIN;                  /* hidden entries are skipped when listing */
+    if (dbus_message_iter_get_arg_type(st) == 'a') {
+        DIter ch;
+        dbus_message_iter_recurse(st, &ch);
+        while (dbus_message_iter_get_arg_type(&ch) == 'v') {
+            DIter v, sub;
+            dbus_message_iter_recurse(&ch, &v);
+            if (dbus_message_iter_get_arg_type(&v) == 'r') {
+                dbus_message_iter_recurse(&v, &sub);
+                dm_parse(&sub, id, depth + 1);
+            }
+            dbus_message_iter_next(&ch);
+        }
+    }
+    nd->has_sub = dm_n - 1 > mine;
+    if (!nd->label[0] && !nd->sep) nd->id = INT32_MIN;
+}
+
+int sni_menu_children(int parent, DmNode *out, int max)
+{
+    int n = 0;
+    for (int i = 1; i < dm_n && n < max; i++) {
+        if (dm[i].parent != parent || dm[i].id == INT32_MIN) continue;
+        /* an entry whose children are all hidden is not worth showing as a submenu */
+        out[n] = dm[i];
+        if (out[n].has_sub) {
+            int kids = 0;
+            for (int j = 1; j < dm_n; j++) if (dm[j].parent == dm[i].id && dm[j].id != INT32_MIN) kids++;
+            out[n].has_sub = kids > 0;
+        }
+        n++;
+    }
+    return n;
+}
+
+bool sni_menu_parent(int id, int *parent)
+{
+    for (int i = 0; i < dm_n; i++)
+        if (dm[i].id == id) { *parent = dm[i].parent < 0 ? 0 : dm[i].parent; return true; }
+    return false;
+}
+
+void sni_menu_event(int id)
+{
+    if (!bus || !dm_service[0]) return;
+    DBusMessage *m = dbus_message_new_method_call(dm_service, dm_path, ITEM_MENU_IFACE, "Event");
+    if (!m) return;
+    DIter a, v;
+    int32_t i = id, zero = 0;
+    uint32_t ts = 0;
+    const char *what = "clicked";
+    dbus_message_iter_init_append(m, &a);
+    dbus_message_iter_append_basic(&a, 'i', &i);
+    dbus_message_iter_append_basic(&a, 's', &what);
+    dbus_message_iter_open_container(&a, 'v', "i", &v);
+    dbus_message_iter_append_basic(&v, 'i', &zero);
+    dbus_message_iter_close_container(&a, &v);
+    dbus_message_iter_append_basic(&a, 'u', &ts);
+    dbus_message_set_no_reply(m, 1);
+    send_msg(m);
+    bus_pump();
+}
+
+typedef struct { char service[96], item_path[128], menu_path[128]; int x, y; } DmCtx;
+
+static void context_menu_call(const char *service, const char *path, int x, int y)
+{
+    DBusMessage *m = dbus_message_new_method_call(service, path, ITEM_IFACE, "ContextMenu");
+    if (!m) return;
+    DIter a;
+    int32_t xx = x, yy = y;
+    dbus_message_iter_init_append(m, &a);
+    dbus_message_iter_append_basic(&a, 'i', &xx);
+    dbus_message_iter_append_basic(&a, 'i', &yy);
+    dbus_message_set_no_reply(m, 1);
+    send_msg(m);
+    bus_pump();
+}
+
+static void dm_reply(DBusPendingCall *pc, void *ud)
+{
+    DmCtx *c = ud;
+    DBusMessage *m = dbus_pending_call_steal_reply(pc);
+    dbus_pending_call_unref(pc);
+    if (!m) return;
+    bool ok = false;
+    if (dbus_message_get_type(m) != MSG_ERROR) {
+        DIter top, st;
+        dm_n = 0;
+        if (dbus_message_iter_init(m, &top) && dbus_message_iter_get_arg_type(&top) == 'u') {
+            dbus_message_iter_next(&top);
+            if (dbus_message_iter_get_arg_type(&top) == 'r') {
+                dbus_message_iter_recurse(&top, &st);
+                dm_parse(&st, -1, 0);
+            }
+        }
+        str_copy(dm_service, sizeof dm_service, c->service);
+        str_copy(dm_path, sizeof dm_path, c->menu_path);
+        DmNode probe[1];
+        ok = sni_menu_children(0, probe, 1) > 0;
+    }
+    dbus_message_unref(m);
+    if (ok) panel_sni_menu(c->x, c->y);
+    else context_menu_call(c->service, c->item_path, c->x, c->y);   /* no usable menu: let the application draw it */
+}
+
+static bool dm_open(const SniItem *it, int x, int y)
+{
+    if (!bus) return false;
+    DmCtx *c = malloc(sizeof *c);
+    if (!c) return false;
+    str_copy(c->service, sizeof c->service, it->service);
+    str_copy(c->item_path, sizeof c->item_path, it->path);
+    str_copy(c->menu_path, sizeof c->menu_path, it->menu_path);
+    c->x = x; c->y = y;
+    DBusMessage *a = dbus_message_new_method_call(c->service, c->menu_path, ITEM_MENU_IFACE, "AboutToShow");
+    if (a) {                                        /* some applications fill their menu on this call */
+        DIter ia;
+        int32_t zero = 0;
+        dbus_message_iter_init_append(a, &ia);
+        dbus_message_iter_append_basic(&ia, 'i', &zero);
+        dbus_message_set_no_reply(a, 1);
+        send_msg(a);
+    }
+    DBusMessage *m = dbus_message_new_method_call(c->service, c->menu_path, ITEM_MENU_IFACE, "GetLayout");
+    if (!m) { free(c); return false; }
+    DIter ia, props;
+    int32_t parent = 0, depth = -1;
+    dbus_message_iter_init_append(m, &ia);
+    dbus_message_iter_append_basic(&ia, 'i', &parent);
+    dbus_message_iter_append_basic(&ia, 'i', &depth);
+    dbus_message_iter_open_container(&ia, 'a', "s", &props);
+    dbus_message_iter_close_container(&ia, &props);
+    DBusPendingCall *pc = NULL;
+    if (!dbus_connection_send_with_reply(bus, m, &pc, 2000) || !pc) {
+        free(c);
+        dbus_message_unref(m);
+        return false;
+    }
+    dbus_pending_call_set_notify(pc, dm_reply, c, free);
+    dbus_message_unref(m);
+    bus_pump();
+    return true;
+}
+
+static bool usable_menu_path(const char *p)
+{
+    return p && p[0] == '/' && p[1] && strcmp(p, "/NO_DBUSMENU") != 0;
+}
+
 void sni_click(int i, int button, int x, int y)
 {
     if (!bus || i < 0 || i >= nitems) return;
     const SniItem *it = &items[i];
+    /* an application that offers a dbusmenu gets its menu drawn by the panel (as KDE and GNOME do) */
+    if ((button == 3 || (button == 1 && it->item_is_menu)) && usable_menu_path(it->menu_path) && dm_open(it, x, y))
+        return;
     const char *method = button == 2 ? "SecondaryActivate" : button == 3 ? "ContextMenu"
                          : (it->item_is_menu ? "ContextMenu" : "Activate");
     DBusMessage *m = dbus_message_new_method_call(it->service, it->path, ITEM_IFACE, method);

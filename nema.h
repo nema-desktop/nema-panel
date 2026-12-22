@@ -12,7 +12,7 @@
 #include <poll.h>
 #include <cairo/cairo.h>
 
-#define NEMA_VERSION "1.0.0"
+#define NEMA_VERSION "1.0.3"
 
 /* ------------------------------------------------------------ logging */
 void log_init(bool verbose);
@@ -163,7 +163,7 @@ void  mic_toggle_mute(void);
 
 /* ------------------------------------------------------------ D-Bus */
 typedef struct {
-    char service[96], path[128], id[64], title[80], icon_name[96], theme_path[160];
+    char service[96], path[128], menu_path[128], id[64], title[80], icon_name[96], theme_path[160];
     bool passive, item_is_menu;
     cairo_surface_t *icon;
 } SniItem;
@@ -177,10 +177,17 @@ int  sni_count(void);
 const SniItem *sni_at(int i);
 void sni_click(int i, int button, int x, int y);
 
+/* The menu of an application indicator (com.canonical.dbusmenu), read from the application and drawn by the panel. */
+typedef struct { int id, parent; char label[96]; bool sep, enabled, check, checked, has_sub; } DmNode;
+int  sni_menu_children(int parent, DmNode *out, int max);   /* the visible entries under `parent` (0 = the top) */
+bool sni_menu_parent(int id, int *parent);
+void sni_menu_event(int id);                                /* the user picked this entry */
+
 /* callbacks implemented by the panel (main.c) and called from dbus.c */
 uint32_t panel_notify(const char *app, uint32_t replaces, const char *summary,
                       const char *body, int urgency, int expire_ms);
 void     panel_close_notification(uint32_t id);
 void     panel_tray_changed(void);
+void     panel_sni_menu(int x, int y);        /* a dbusmenu layout arrived: show it at x,y */
 
 #endif
