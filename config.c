@@ -143,6 +143,13 @@ int config_load(Config *c)
             else ok = false;
         } else if (!strcmp(key, "height")) ok = parse_int(val, 24, 120, &c->height);
         else if (!strcmp(key, "autohide")) ok = parse_bool(val, &c->autohide);
+        else if (!strcmp(key, "group_windows")) ok = parse_bool(val, &c->group_windows);
+        else if (!strcmp(key, "direction")) {
+            if (!strcasecmp(val, "auto")) c->direction = 0;
+            else if (!strcasecmp(val, "ltr")) c->direction = 1;
+            else if (!strcasecmp(val, "rtl")) c->direction = 2;
+            else ok = false;
+        }
         else if (!strcmp(key, "opacity")) ok = parse_double(val, 0.2, 1.0, &c->opacity);
         else if (!strcmp(key, "scale")) ok = parse_double(val, 0.0, 4.0, &c->scale);
         else if (!strcmp(key, "theme")) str_copy(c->theme, sizeof c->theme, val);

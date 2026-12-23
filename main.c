@@ -1284,7 +1284,7 @@ static bool pinned_matches(const Pinned *p, const Client *c)
     return !strcasecmp(key, c->cls) || !strcasecmp(key, c->inst);
 }
 
-typedef struct { bool launcher; int idx; } TaskItem;
+typedef struct { bool launcher; int idx; int count; bool urgent; } TaskItem;
 
 static int build_tasks(TaskItem *out, int max)
 {
@@ -1294,16 +1294,46 @@ static int build_tasks(TaskItem *out, int max)
         bool any = false;
         for (int c = 0; c < nclients && n < max; c++) {
             if (!used[c] && client_visible(&clients[c]) && pinned_matches(&cfg.pinned[p], &clients[c])) {
-                out[n++] = (TaskItem){ false, c };
+                out[n++] = (TaskItem){ false, c, 1, false };
                 used[c] = true;
                 any = true;
             }
         }
-        if (!any && n < max) out[n++] = (TaskItem){ true, p };
+        if (!any && n < max) out[n++] = (TaskItem){ true, p, 1, false };
     }
     for (int c = 0; c < nclients && n < max; c++)
-        if (!used[c] && client_visible(&clients[c])) out[n++] = (TaskItem){ false, c };
+        if (!used[c] && client_visible(&clients[c])) out[n++] = (TaskItem){ false, c, 1, false };
     return n;
+}
+
+static bool same_app(const Client *a, const Client *b)
+{
+    return a->cls[0] && !strcasecmp(a->cls, b->cls);
+}
+
+/* group_windows: fold the windows of one application into its first button;
+ * the active window, if it is one of them, represents the group. */
+static int group_tasks(TaskItem *t, int n)
+{
+    int out = 0;
+    for (int i = 0; i < n; i++) {
+        TaskItem it = t[i];
+        if (!it.launcher) {
+            const Client *c = &clients[it.idx];
+            int j = 0;
+            while (j < out && (t[j].launcher || !same_app(&clients[t[j].idx], c))) j++;
+            it.count = 1;
+            it.urgent = c->urgent;
+            if (j < out) {
+                t[j].count++;
+                t[j].urgent = t[j].urgent || c->urgent;
+                if (c->w == active_win) t[j].idx = it.idx;
+                continue;
+            }
+        }
+        t[out++] = it;
+    }
+    return out;
 }
 
 static void lower_name(const char *in, char *out, size_t n)
@@ -1372,6 +1402,11 @@ static void tray_position(Panel *p, int x0, int isz, int gap, int cy)
     (void)p;
 }
 
+static const char *T(const char *en, const char *ar);
+static bool panel_rtl(void) { return cfg.direction == 2 || (cfg.direction == 0 && !strcmp(T("l", "r"), "r")); }
+/* the x of a box of width w, laid out left-to-right at x, on a panel of width W */
+static int flip(int x, int w, int W) { return panel_rtl() ? W - x - w : x; }
+
 static void panel_draw(Panel *p)
 {
     if (!p->surf) return;
@@ -1409,25 +1444,28 @@ static void panel_draw(Panel *p)
             double lw = text_w(cfg.start_label, fpx, true);
             int w = PX(10) + isz * 3 / 4 + PX(6) + (int)lw + PX(12);
             bool hv = p->hover == p->nreg;
-            reg_add(p, x, by, w, bh, R_START, 0, 0);
+            int sx = flip(x, w, W);
+            bool rtl = panel_rtl();
+            reg_add(p, sx, by, w, bh, R_START, 0, 0);
             set_rgb(cr, th.accent, hv ? 1.0 : 0.88);
-            rounded_rect(cr, x, by, w, bh, PX(7));
+            rounded_rect(cr, sx, by, w, bh, PX(7));
             cairo_fill(cr);
             uint32_t fg = contrast(th.accent);
-            glyph_start(cr, x + PX(8), cy - isz * 3 / 8.0, isz * 3 / 4.0, fg);
-            text_draw(cr, cfg.start_label, x + PX(10) + isz * 3 / 4.0 + PX(6), cy, 0, fpx, true, fg, 1.0, 0);
+            glyph_start(cr, rtl ? sx + w - PX(8) - isz * 3 / 4.0 : sx + PX(8), cy - isz * 3 / 8.0, isz * 3 / 4.0, fg);
+            text_draw(cr, cfg.start_label, rtl ? sx + w - PX(10) - isz * 3 / 4.0 - PX(6) : sx + PX(10) + isz * 3 / 4.0 + PX(6),
+                      cy, 0, fpx, true, fg, 1.0, rtl ? 2 : 0);
             x += w + PX(6);
         }
 
         /* ---- right side, laid out from the edge inwards ---- */
         if (cfg.power_button) {   /* power menu: lock, suspend, log out, restart, shut down */
             int w = PX(30);
-            int cx = right - w;
+            int cx = flip(right - w, w, W);
             bool hv = p->hover == p->nreg;
             reg_add(p, cx, by, w, bh, R_POWER, 0, 0);
             if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, cx, by, w, bh, PX(6)); cairo_fill(cr); }
             glyph_power(cr, cx + PX(5), cy - PX(10), PX(20), hv ? th.danger : th.fg);
-            right = cx - gap;
+            right -= w + gap;
         }
         {
             char tm[48], dt[48];
@@ -1435,7 +1473,7 @@ static void panel_draw(Panel *p)
             bool two = H >= PX(34) && dt[0];
             double tw = text_w(tm, two ? PX(13) : PX(13), true), dw = two ? text_w(dt, PX(10), false) : 0;
             int w = (int)(tw > dw ? tw : dw) + PX(16);
-            int cx = right - w;
+            int cx = flip(right - w, w, W);
             bool hv = p->hover == p->nreg;
             reg_add(p, cx, by, w, bh, R_CLOCK, 0, 0);
             if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, cx, by, w, bh, PX(6)); cairo_fill(cr); }
@@ -1445,11 +1483,11 @@ static void panel_draw(Panel *p)
             } else {
                 text_draw(cr, tm, cx + w / 2.0, cy, 0, PX(13), true, th.fg, 1.0, 1);
             }
-            right = cx - gap;
+            right -= w + gap;
         }
         {   /* notifications */
             int w = PX(32) + (nnotifs ? PX(8) : 0);
-            int cx = right - w;
+            int cx = flip(right - w, w, W);
             bool hv = p->hover == p->nreg;
             reg_add(p, cx, by, w, bh, R_NOTIF, 0, 0);
             if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, cx, by, w, bh, PX(6)); cairo_fill(cr); }
@@ -1462,51 +1500,52 @@ static void panel_draw(Panel *p)
                 snprintf(buf, sizeof buf, "%d", nnotifs > 99 ? 99 : nnotifs);
                 text_draw(cr, buf, cx + w - r - PX(2), cy - PX(6), 0, PX(9), true, 0xffffff, 1.0, 1);
             }
-            right = cx - gap;
+            right -= w + gap;
         }
         if (g_bat.present) {
             snprintf(buf, sizeof buf, "%d%%", g_bat.pct);
             double tw = text_w(buf, PX(11), false);
             int w = PX(8) + PX(20) + (int)tw + PX(6);
-            int cx = right - w;
+            int cx = flip(right - w, w, W);
             bool hv = p->hover == p->nreg;
             reg_add(p, cx, by, w, bh, R_BAT, 0, 0);
             if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, cx, by, w, bh, PX(6)); cairo_fill(cr); }
-            glyph_battery(cr, cx + PX(4), cy - PX(10), PX(20), th.fg, th.danger, g_bat.pct, g_bat.charging);
-            text_draw(cr, buf, cx + PX(26), cy, 0, PX(11), false, th.fg, 0.9, 0);
-            right = cx - gap;
+            bool rtl = panel_rtl();
+            glyph_battery(cr, rtl ? cx + w - PX(24) : cx + PX(4), cy - PX(10), PX(20), th.fg, th.danger, g_bat.pct, g_bat.charging);
+            text_draw(cr, buf, rtl ? cx + PX(6) : cx + PX(26), cy, 0, PX(11), false, th.fg, 0.9, 0);
+            right -= w + gap;
         }
         {   /* network */
             int w = PX(30);
-            int cx = right - w;
+            int cx = flip(right - w, w, W);
             bool hv = p->hover == p->nreg;
             reg_add(p, cx, by, w, bh, R_NET, 0, 0);
             if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, cx, by, w, bh, PX(6)); cairo_fill(cr); }
             if (g_net.type == NET_ETH) glyph_ethernet(cr, cx + PX(5), cy - PX(10), PX(20), th.fg);
             else if (g_net.type == NET_WIFI) glyph_wifi(cr, cx + PX(5), cy - PX(10), PX(20), th.fg, g_net.signal, false);
             else glyph_wifi(cr, cx + PX(5), cy - PX(10), PX(20), th.dim, 0, true);
-            right = cx - gap;
+            right -= w + gap;
         }
         if (vol_get()->valid) {
             int w = PX(30);
-            int cx = right - w;
+            int cx = flip(right - w, w, W);
             bool hv = p->hover == p->nreg;
             reg_add(p, cx, by, w, bh, R_VOL, 0, 0);
             if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, cx, by, w, bh, PX(6)); cairo_fill(cr); }
             glyph_speaker(cr, cx + PX(5), cy - PX(10), PX(20), th.fg, vol_get()->pct, vol_get()->muted);
-            right = cx - gap;
+            right -= w + gap;
         }
         if (kbd_ngroups > 0 || xkb_event >= 0) {   /* always visible: with one layout a click opens the layout menu */
             const char *code = kbd_ngroups > 0 ? kbd_code[kbd_group & 3] : "--";
             int w = (int)text_w(code, PX(11), true) + PX(14);
-            int cx = right - w;
+            int cx = flip(right - w, w, W);
             bool hv = p->hover == p->nreg;
             reg_add(p, cx, by, w, bh, R_KBD, 0, 0);
             set_rgb(cr, hv ? th.accent : th.hover, 1.0);
             rounded_rect(cr, cx, cy - PX(10), w, PX(20), PX(5));
             cairo_fill(cr);
             text_draw(cr, code, cx + w / 2.0, cy, 0, PX(11), true, hv ? contrast(th.accent) : th.fg, 1.0, 1);
-            right = cx - gap;
+            right -= w + gap;
         }
 
         /* ---- tray (primary panel only) ---- */
@@ -1517,12 +1556,13 @@ static void panel_draw(Panel *p)
             if (total_icons > 0) {
                 int cw = PX(18);
                 int w = cw + nvis * (tisz + PX(4)) + PX(2);
-                int cx = right - w;
+                int bx = flip(right - w, w, W);
+                int cx = panel_rtl() ? bx + w - cw : bx;
                 bool hv = p->hover == p->nreg;
                 reg_add(p, cx, by, cw, bh, R_TRAYTOG, 0, 0);
                 if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, cx, by, cw, bh, PX(6)); cairo_fill(cr); }
-                glyph_chevron(cr, cx + PX(1), cy - PX(8), PX(16), th.fg, !stt.tray_expanded);
-                int ix = cx + cw + PX(2);
+                glyph_chevron(cr, cx + PX(1), cy - PX(8), PX(16), th.fg, panel_rtl() ? stt.tray_expanded : !stt.tray_expanded);
+                int ix = panel_rtl() ? bx + PX(2) : cx + cw + PX(2);
                 tray_position(p, ix, tisz, PX(4), cy);
                 int xi = ix;
                 for (int i = 0; i < ntray; i++)
@@ -1541,7 +1581,7 @@ static void panel_draw(Panel *p)
                     }
                     xi += tisz + PX(4);
                 }
-                right = cx - PX(4);
+                right -= w + PX(4);
             } else {
                 tray_position(p, 0, tisz, PX(4), cy);
             }
@@ -1554,10 +1594,11 @@ static void panel_draw(Panel *p)
                 int w = (int)lw + PX(14);
                 if (w < PX(26)) w = PX(26);
                 bool hv = p->hover == p->nreg;
-                reg_add(p, x, by, w, bh, R_WS, (int)i, 0);
-                if (i == cur_desktop) { set_rgb(cr, th.accent, 1.0); rounded_rect(cr, x, by, w, bh, PX(6)); cairo_fill(cr); }
-                else if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, x, by, w, bh, PX(6)); cairo_fill(cr); }
-                text_draw(cr, dnames[i], x + w / 2.0, cy, 0, fpx, i == cur_desktop,
+                int dx = flip(x, w, W);
+                reg_add(p, dx, by, w, bh, R_WS, (int)i, 0);
+                if (i == cur_desktop) { set_rgb(cr, th.accent, 1.0); rounded_rect(cr, dx, by, w, bh, PX(6)); cairo_fill(cr); }
+                else if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, dx, by, w, bh, PX(6)); cairo_fill(cr); }
+                text_draw(cr, dnames[i], dx + w / 2.0, cy, 0, fpx, i == cur_desktop,
                           i == cur_desktop ? contrast(th.accent) : th.fg, i == cur_desktop ? 1.0 : 0.85, 1);
                 x += w + gap;
             }
@@ -1568,6 +1609,7 @@ static void panel_draw(Panel *p)
         {
             TaskItem items[MAX_CLIENTS + MAX_PINNED];
             int n = build_tasks(items, COUNT(items));
+            if (cfg.group_windows) n = group_tasks(items, n);
             int avail = right - x - PX(4);
             int nlaunch = 0;
             for (int i = 0; i < n; i++) if (items[i].launcher) nlaunch++;
@@ -1583,27 +1625,44 @@ static void panel_draw(Panel *p)
                 int w = items[i].launcher ? lw : bw;
                 if (x + w > right - PX(4)) break;
                 bool hv = p->hover == p->nreg;
+                int dx = flip(x, w, W);
+                bool rtl = panel_rtl();
                 if (items[i].launcher) {
                     const Pinned *pi = &cfg.pinned[items[i].idx];
-                    reg_add(p, x, by, w, bh, R_LAUNCH, items[i].idx, 0);
-                    if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, x, by, w, bh, PX(6)); cairo_fill(cr); }
-                    draw_pinned_icon(cr, pi, x + (w - isz) / 2.0, cy - isz / 2.0, isz);
+                    reg_add(p, dx, by, w, bh, R_LAUNCH, items[i].idx, 0);
+                    if (hv) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, dx, by, w, bh, PX(6)); cairo_fill(cr); }
+                    draw_pinned_icon(cr, pi, dx + (w - isz) / 2.0, cy - isz / 2.0, isz);
                 } else {
                     Client *c = &clients[items[i].idx];
                     bool act = c->w == active_win;
-                    reg_add(p, x, by, w, bh, R_TASK, items[i].idx, c->w);
-                    if (act) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, x, by, w, bh, PX(6)); cairo_fill(cr); }
-                    else if (hv) { set_rgb(cr, th.hover, 0.7); rounded_rect(cr, x, by, w, bh, PX(6)); cairo_fill(cr); }
+                    reg_add(p, dx, by, w, bh, R_TASK, items[i].idx, c->w);
+                    if (act) { set_rgb(cr, th.hover, 1.0); rounded_rect(cr, dx, by, w, bh, PX(6)); cairo_fill(cr); }
+                    else if (hv) { set_rgb(cr, th.hover, 0.7); rounded_rect(cr, dx, by, w, bh, PX(6)); cairo_fill(cr); }
                     bool labels = w > PX(70);
-                    double ix = labels ? x + PX(7) : x + (w - isz) / 2.0;
+                    double ix = !labels ? dx + (w - isz) / 2.0 : rtl ? dx + w - PX(7) - isz : dx + PX(7);
+                    int count = cfg.group_windows ? items[i].count : 1;
                     draw_client_icon(cr, c, ix, cy - isz / 2.0, isz);
-                    if (labels)
-                        text_draw(cr, c->title[0] ? c->title : c->cls, ix + isz + PX(6), cy,
-                                  w - (ix - x) - isz - PX(12), PX(12), act, th.fg, c->hidden ? 0.55 : 1.0, 0);
-                    if (act || c->urgent) {
-                        set_rgb(cr, c->urgent ? th.danger : th.accent, 1.0);
+                    if (labels) {
+                        const char *lab = count > 1 || !c->title[0] ? c->cls : c->title;
+                        double tw = w - isz - PX(19) - (count > 1 ? PX(18) : 0);
+                        text_draw(cr, lab, rtl ? ix - PX(6) : ix + isz + PX(6), cy,
+                                  tw, PX(12), act, th.fg, c->hidden ? 0.55 : 1.0, rtl ? 2 : 0);
+                    }
+                    if (count > 1) {
+                        snprintf(buf, sizeof buf, "%d", count);
+                        double bx = labels ? (rtl ? dx + PX(11) : dx + w - PX(11)) : dx + w - PX(8);
+                        double bcy = labels ? cy : cy - PX(8);
+                        set_rgb(cr, th.accent, 1.0);
+                        cairo_new_path(cr);
+                        cairo_arc(cr, bx, bcy, PX(7), 0, 2 * M_PI);
+                        cairo_fill(cr);
+                        text_draw(cr, buf, bx, bcy, 0, PX(9), true, contrast(th.accent), 1.0, 1);
+                    }
+                    bool urgent = cfg.group_windows ? items[i].urgent : c->urgent;
+                    if (act || urgent) {
+                        set_rgb(cr, urgent ? th.danger : th.accent, 1.0);
                         int iw = w - PX(14);
-                        cairo_rectangle(cr, x + PX(7), cfg.position == 0 ? by + bh - PX(2) : by, iw, PX(2));
+                        cairo_rectangle(cr, dx + PX(7), cfg.position == 0 ? by + bh - PX(2) : by, iw, PX(2));
                         cairo_fill(cr);
                     }
                 }
@@ -1634,6 +1693,8 @@ typedef struct { int screen_number; short x_org, y_org, width, height; } XinScre
 static XinScreen *(*p_XineramaQueryScreens)(Display *, int *);
 static int (*p_XineramaIsActive)(Display *);
 
+static int root_h;                      /* set by mons_query */
+
 static void mons_query(void)
 {
     static bool tried;
@@ -1645,11 +1706,23 @@ static void mons_query(void)
             *(void **)(&p_XineramaIsActive) = dlsym(h, "XineramaIsActive");
         }
     }
+    /* The live size of the root window: DisplayWidth/Height keep the values from
+     * connection time, and some servers (Xvfb) can report a Xinerama screen
+     * larger than the root, which would put a bottom panel off screen. */
+    Window rr;
+    int gx, gy;
+    unsigned gw, gh, gb, gd;
+    int rw = DisplayWidth(dpy, scr), rh = DisplayHeight(dpy, scr);
+    if (XGetGeometry(dpy, root, &rr, &gx, &gy, &gw, &gh, &gb, &gd)) { rw = (int)gw; rh = (int)gh; }
+    root_h = rh;
     nmons = 0;
     if (p_XineramaQueryScreens && p_XineramaIsActive && p_XineramaIsActive(dpy)) {
         int n = 0;
         XinScreen *s = p_XineramaQueryScreens(dpy, &n);
         for (int i = 0; s && i < n && nmons < MAX_PANELS; i++) {
+            if (s[i].x_org >= rw || s[i].y_org >= rh) continue;
+            if (s[i].x_org + s[i].width > rw) s[i].width = (short)(rw - s[i].x_org);
+            if (s[i].y_org + s[i].height > rh) s[i].height = (short)(rh - s[i].y_org);
             bool dup = false;                       /* mirrored outputs */
             for (int k = 0; k < nmons; k++)
                 if (mons[k].x == s[i].x_org && mons[k].y == s[i].y_org && mons[k].w == s[i].width) dup = true;
@@ -1657,7 +1730,7 @@ static void mons_query(void)
         }
         if (s) XFree(s);
     }
-    if (nmons == 0) mons[nmons++] = (Rect){ 0, 0, DisplayWidth(dpy, scr), DisplayHeight(dpy, scr) };
+    if (nmons == 0) mons[nmons++] = (Rect){ 0, 0, rw, rh };
 }
 
 static int mon_for_point(int x, int y)
@@ -1673,7 +1746,7 @@ static void panel_struts(Panel *p)
     if (!cfg.autohide) {
         int ph = PX(cfg.height);
         if (cfg.position == 0) { s[2] = p->my + ph; s[8] = p->mx; s[9] = p->mx + p->mw - 1; }
-        else { s[3] = DisplayHeight(dpy, scr) - (p->my + p->mh) + ph; s[10] = p->mx; s[11] = p->mx + p->mw - 1; }
+        else { s[3] = root_h - (p->my + p->mh) + ph; s[10] = p->mx; s[11] = p->mx + p->mw - 1; }
     }
     XChangeProperty(dpy, p->win, ATOM(_NET_WM_STRUT_PARTIAL), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)s, 12);
     XChangeProperty(dpy, p->win, ATOM(_NET_WM_STRUT), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)s, 4);
@@ -1835,6 +1908,26 @@ static void tray_read_info(TrayIcon *t)
     if (d) XFree(d);
 }
 
+/* Forward pointer events intercepted by the tray manager back to the XEmbed client.
+ * The passive grab keeps clicks working even when the panel's parent window is
+ * otherwise the only window receiving pointer events in the tray area. */
+static void tray_forward_button(const XButtonEvent *src, int type)
+{
+    if (tray_find(src->window) < 0) return;
+
+    XEvent out;
+    memset(&out, 0, sizeof out);
+    out.xbutton = *src;
+    out.xbutton.type = type;
+    out.xbutton.display = dpy;
+    out.xbutton.window = src->window;
+    out.xbutton.subwindow = None;
+    out.xbutton.send_event = True;
+
+    long mask = type == ButtonPress ? ButtonPressMask : ButtonReleaseMask;
+    XSendEvent(dpy, src->window, False, mask, &out);
+}
+
 static void tray_add(Window w)
 {
     if (w == None || tray_find(w) >= 0 || ntray >= MAX_TRAY || !npanels) return;
@@ -1856,6 +1949,10 @@ static void tray_add(Window w)
         t->cfg_hidden = t->cfg_hidden || in_csv(cfg.tray_hide, t->cls);
     }
     XReparentWindow(dpy, w, panels[0].win, 0, 0);
+    /* Receive button events here, then relay them to the embedded client. */
+    XGrabButton(dpy, AnyButton, AnyModifier, w, False,
+                ButtonPressMask | ButtonReleaseMask,
+                GrabModeAsync, GrabModeAsync, None, None);
     if (wa.depth == g_depth) XSetWindowBackgroundPixmap(dpy, w, ParentRelative);
     xembed_send(w, 0 /* EMBEDDED_NOTIFY */, 0, (long)panels[0].win, 0);
     t->x = t->y = -1;
@@ -1866,6 +1963,8 @@ static void tray_add(Window w)
 
 static void tray_remove(int i)
 {
+    if (i < 0 || i >= ntray) return;
+    XUngrabButton(dpy, AnyButton, AnyModifier, tray[i].w);
     memmove(&tray[i], &tray[i + 1], (size_t)(ntray - i - 1) * sizeof(TrayIcon));
     ntray--;
     mark_dirty();
@@ -1874,6 +1973,7 @@ static void tray_remove(int i)
 static void tray_release_all(void)
 {
     for (int i = 0; i < ntray; i++) {
+        XUngrabButton(dpy, AnyButton, AnyModifier, tray[i].w);
         XUnmapWindow(dpy, tray[i].w);
         XReparentWindow(dpy, tray[i].w, root, 0, 0);
     }
@@ -1917,7 +2017,7 @@ static void tray_init(void)
 
 typedef enum { PK_NONE, PK_MENU, PK_CALENDAR, PK_VOLUME, PK_NOTIFS, PK_KBD } PopKind;
 typedef enum {
-    M_NONE, M_ACTIVATE, M_MINIMIZE, M_MAXIMIZE, M_CLOSE, M_MOVE_WS, M_PIN, M_UNPIN, M_LAUNCH,
+    M_NONE, M_GROUP_ACT, M_ACTIVATE, M_MINIMIZE, M_MAXIMIZE, M_CLOSE, M_MOVE_WS, M_PIN, M_UNPIN, M_LAUNCH,
     M_POS_TOP, M_POS_BOTTOM, M_AUTOHIDE, M_DND, M_RELOAD, M_TRAY_HIDE, M_TRAY_SNI_HIDE, M_TRAY_EXPAND, M_LOGOUT, M_KBD_SET, M_KBD_ADDLANG, M_POWER, M_POWER_YES, M_KBD_SETTINGS, M_SNI_ITEM, M_SNI_SUB
 } MenuId;
 typedef struct { char label[96]; int id, arg; bool sep, check, disabled; } MenuItem;
@@ -3302,6 +3402,7 @@ static void menu_activate(int id, int arg, Window tw, int ti)
     (void)ti;
     switch (id) {
     case M_ACTIVATE: act_activate(tw); break;
+    case M_GROUP_ACT: act_activate((Window)(uint32_t)arg); break;
     case M_MINIMIZE: act_minimize(tw); break;
     case M_MAXIMIZE: act_maximize_toggle(tw); break;
     case M_CLOSE: act_close(tw); break;
@@ -3370,6 +3471,22 @@ static void menu_for_client(int ci, int rx, int ry)
     menu_sep();
     menu_add(T("Close", "إغلاق"), M_CLOSE, 0, false, false);
     menu_show(rx, ry);
+}
+
+/* false when the application has only one visible window */
+static bool menu_for_group(int ci, int rx, int ry)
+{
+    int n = 0;
+    for (int i = 0; i < nclients; i++)
+        if (client_visible(&clients[i]) && (i == ci || same_app(&clients[i], &clients[ci]))) n++;
+    if (n < 2) return false;
+    menu_reset();
+    for (int i = 0; i < nclients; i++)
+        if (client_visible(&clients[i]) && same_app(&clients[i], &clients[ci]))
+            menu_add(clients[i].title[0] ? clients[i].title : clients[i].cls, M_GROUP_ACT,
+                     (int)(uint32_t)clients[i].w, clients[i].w == active_win, false);
+    menu_show(rx, ry);
+    return true;
 }
 
 static void menu_for_launcher(int idx, int rx, int ry)
@@ -3462,6 +3579,7 @@ static void panel_press(Panel *p, XButtonEvent *e)
         int ci = r->arg;
         if (ci < 0 || ci >= nclients) break;
         Client *c = &clients[ci];
+        if ((b == 1 || b == 2) && cfg.group_windows && menu_for_group(ci, e->x_root, e->y_root)) break;
         if (b == 1) {
             if (c->hidden) act_activate(c->w);
             else if (c->w == active_win) act_minimize(c->w);
@@ -3732,6 +3850,7 @@ static void handle_event(XEvent *ev)
         break;
     case ButtonPress: {
         Window w = ev->xbutton.window;
+        if (tray_find(w) >= 0) { tray_forward_button(&ev->xbutton, ButtonPress); break; }
         if (toast.win && w == toast.win) { toast_hide(); break; }
         Panel *p = panel_by_window(w);
         if (popup_is_open() && !p) { popup_press(&ev->xbutton); break; }
@@ -3739,6 +3858,10 @@ static void handle_event(XEvent *ev)
         break;
     }
     case ButtonRelease:
+        if (tray_find(ev->xbutton.window) >= 0) {
+            tray_forward_button(&ev->xbutton, ButtonRelease);
+            break;
+        }
         if (pop.kind == PK_VOLUME && pop.dragging) {
             pop.dragging = false;
             if (ev->xbutton.window == pop.win) {
@@ -3925,7 +4048,14 @@ static const char *ipc_path(void)
     if (!p[0]) {
         const char *rd = getenv("XDG_RUNTIME_DIR");
         if (rd && *rd) snprintf(p, sizeof p, "%s/nema-panel.sock", rd);
-        else snprintf(p, sizeof p, "/tmp/nema-panel-%d.sock", (int)getuid());
+        else {
+            /* no runtime directory: stay in the user's own home, never under a guessable name in /tmp */
+            const char *home = getenv("HOME");
+            snprintf(p, sizeof p, "%s/.cache", home && *home ? home : "");
+            mkdir(p, 0700);
+            size_t l = strlen(p);
+            snprintf(p + l, sizeof p - l, "/nema-panel.sock");
+        }
     }
     return p;
 }

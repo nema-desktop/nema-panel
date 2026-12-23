@@ -62,3 +62,5 @@ Right-click an indicator (StatusNotifier) that offers a `com.canonical.dbusmenu`
 application, draws it, and sends the chosen entry back (submenus open with a Back entry, check marks, disabled and hidden
 entries are respected). Indicators without such a menu still get the plain `ContextMenu` call.
 Test: `PYTHON=python3.12 dbus-run-session -- tests/dbusmenu-test.sh ./nema-panel` (needs Xvfb and python3 with gi).
+
+Legacy (XEmbed) tray applications dock into the bar too (`xembed=true`, the default). Test: `dbus-run-session -- tests/xembed-test.sh ./nema-panel` (needs Xvfb, xdotool, a C compiler).

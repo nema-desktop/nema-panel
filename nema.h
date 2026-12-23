@@ -85,6 +85,8 @@ typedef struct {
     int      kbd_repeat_rate;     /* repeats per second; 0 = leave as is */
 
     bool     all_workspaces;
+    bool     group_windows;       /* one button per application */
+    int      direction;           /* 0 = auto (by language), 1 = ltr, 2 = rtl */
     int      max_button_width;    /* logical px */
     char     clock_format[48];
     char     date_format[48];

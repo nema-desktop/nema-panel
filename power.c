@@ -51,6 +51,7 @@ bool power_command(const Config *c, PowerAction a, char *out, size_t n)
         return find_locker(out, n);
     case PWR_SUSPEND:
         if (c->suspend_cmd[0]) { str_copy(out, n, c->suspend_cmd); return true; }
+        chain_add(out, n, "nema-power sleep");     /* the panel locks by its own setting */
         chain_add(out, n, "systemctl suspend");
         chain_add(out, n, "loginctl suspend");
         chain_add(out, n, "pm-suspend");
@@ -67,12 +68,18 @@ bool power_command(const Config *c, PowerAction a, char *out, size_t n)
         break;
     case PWR_RESTART:
         if (c->restart_cmd[0]) { str_copy(out, n, c->restart_cmd); return true; }
+        /* The panel has already asked. No "||" after this: a refusal or failure must never
+         * fall through to a command that does it anyway. */
+        if (cmd_exists("nema-power")) { str_copy(out, n, "nema-power reboot --yes"); return true; }
         chain_add(out, n, "systemctl reboot");
         chain_add(out, n, "loginctl reboot");
         chain_add(out, n, "reboot");
         break;
     case PWR_SHUTDOWN:
         if (c->shutdown_cmd[0]) { str_copy(out, n, c->shutdown_cmd); return true; }
+        /* The panel has already asked. No "||" after this: a refusal or failure must never
+         * fall through to a command that does it anyway. */
+        if (cmd_exists("nema-power")) { str_copy(out, n, "nema-power poweroff --yes"); return true; }
         chain_add(out, n, "systemctl poweroff");
         chain_add(out, n, "loginctl poweroff");
         chain_add(out, n, "poweroff");

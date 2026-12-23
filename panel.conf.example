@@ -4,6 +4,8 @@
 position        = bottom        # top | bottom
 height          = 40            # بالبكسل المنطقي (يتضاعف حسب DPI)
 autohide        = false
+direction       = auto          # auto (حسب اللغة) | ltr | rtl
+group_windows   = false         # زر واحد لكل تطبيق له أكثر من نافذة
 opacity         = 1.0           # 0.2 .. 1.0 (يلزم Compositor)
 scale           = 0             # 0 = تلقائي من DPI، أو 1.5 / 2 ...
 theme           = nema          # nema | dark | light | nord
